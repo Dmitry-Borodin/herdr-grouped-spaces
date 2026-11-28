@@ -75,7 +75,8 @@ node scripts/make-layout.mjs "$new"
 status=0
 git merge-file --diff3 -L grouped-spaces -L "herdr $old" -L "herdr $new" \
   mods/grouped-spaces/main.js "base/$old/spaces/main.js" "base/$new/spaces/main.js" || status=$?
-if [ "$status" -ge 127 ]; then
+# merge-file exits with the number of conflicts (capped at 127); 128 and up are its own errors.
+if [ "$status" -ge 128 ]; then
   die "git merge-file failed (exit $status)"
 elif [ "$status" -ne 0 ]; then
   annotate error mods/grouped-spaces/main.js "$status conflict(s): resolve the diff3 markers, keeping every grouped-spaces: hook"

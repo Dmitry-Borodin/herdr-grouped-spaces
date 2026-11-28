@@ -46,9 +46,11 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   most every 5s), when a machine becomes ready, and every 60s while the window is in front. A
   failed read keeps the last good groups.
 - A missing, invalid or unsupported file changes nothing but the `i` note.
-- At start, and when a space appears or moves to another folder, that machine keeps its current
-  order without headers until git has answered for all its spaces (at most 10s), so nothing is
-  moved on half-known information.
+- The order is saved (`space.move`) only for a machine whose file is usable and whose spaces all
+  have a real git answer for their current folder; until then the groups are drawn from the last
+  answers and nothing is saved, so a `cd` or a new space changes nothing on screen. At most three
+  order batches per machine until its file, spaces, folders or git answers change, so two screens
+  that disagree stop fighting. A space whose git never answers is reported by the `i` note.
 
 ## Built from
 
@@ -57,9 +59,11 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   `scripts/make-layout.mjs` from the pristine copy in `base/<version>/layouts/main.json`.
 - `mods/grouped-spaces/main.js`: a copy of Herdr's shipped `spaces` mod (`base/<version>/spaces/`)
   with hooks marked `grouped-spaces:`. They are the second import line, `initGroups` in `init`,
-  `checkGroups` in the 250ms `checkNew` timer, `arranged()` at the end of `ordered()` (before
-  Herdr's own `space.move` batch), `withHeads()` at both places `grouped()` draws rows, the
-  same-group check in the row's drag, and the note in `render()`.
+  `checkGroups` in the 250ms `checkNew` timer, `gitFor()` for each row's git in `ordered()`,
+  `arranged()` before Herdr's own `space.move` batch (it returns the order to persist and keeps
+  the drawn one in `groupDrawn`, which `ordered()` returns), the `gitKnown` marks where `check()`
+  stores a real answer, `withHeads()` at both places `grouped()` draws rows, the same-group check
+  in the row's drag, and the note in `render()`.
 - `mods/grouped-spaces/grouping.js`: no imports; `parseGroups`, `arrange`, `matchGroup` and
   `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
 - `mod.json`: `{"place": "none", "title": "Grouped Spaces"}`, like the shipped `spaces`.
@@ -77,8 +81,10 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   home-relative path.
 - Remote space ids carry a `<machine>/` prefix; files on that machine may list either form.
 - Keep worktree units whole: a worktree nested under its open checkout moves with it.
-- Do not group before git has answered: a worktree joins its group through git, so grouping
-  early persists an order (`space.move`) that is moved back a moment later.
+- Never persist an order from "not known yet": a worktree joins its group through git, and the
+  shipped check stores `null` both for "not a repo" and for a failed or pending check. Keep a set
+  of places git really answered for (`gitKnown`), and gate writes on it, not on `key in git`. A
+  grace period does not help: after it, two screens fight.
 - Theme lookups by a name from the file must use only Herdr's color names: `constructor` and
   friends would return prototype functions.
 - `ml_auto()` collapsed the header row in Herdr 0.1.18 (the `+` vanished); the note fills the gap

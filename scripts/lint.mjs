@@ -52,12 +52,14 @@ if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}
 
 // Least privilege.
 const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
+// Every mention, not only calls: an alias (const run = exec) would hide a call.
+const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
 const main = read(`${MOD}/main.js`);
 if (version && existsSync(join(root, baseMain))) {
   const base = read(baseMain);
   for (const name of PRIVILEGED) {
-    const [ours, theirs] = [count(main, name), count(base, name)];
-    if (ours !== theirs) problem(`${MOD}/main.js`, `calls ${name}( ${ours} times, the shipped base ${theirs}`);
+    const [ours, theirs] = [uses(main, name), uses(base, name)];
+    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs}`);
   }
   // Every changed hunk is marked.
   let diff = "";
@@ -99,6 +101,7 @@ if (version && existsSync(join(root, baseMain))) {
 for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js"))) {
   const text = read(`${MOD}/${file}`);
   if (/import\s*\*\s*as\b/.test(text)) problem(`${MOD}/${file}`, "must not use import * as");
+  if (/import\s+[\w$]+\s*(,\s*\{[^}]*\})?\s*from\s*["']herdr["']/.test(text)) problem(`${MOD}/${file}`, 'must not default-import "herdr"');
   if (/\bimport\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not use dynamic import(");
   if (/\beval\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not call eval(");
   if (/\bFunction\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not call Function(");
@@ -109,7 +112,7 @@ const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(
 for (const call of READS) if (!main.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
 for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
   const text = read(`${MOD}/${file}`);
-  for (const name of PRIVILEGED) if (count(text, name)) problem(`${MOD}/${file}`, `must not call ${name}(`);
+  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name}`);
   if (/\breadTextFile\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not read files");
 }
 // Only main.js reads files, and only the groups file.
