@@ -48,6 +48,8 @@ const VIOLATIONS = {
   "a call inside a template": [`\nconst t = \`// \${exec("sh")} /*\`; ${M}\n`, /mentions exec \d+ times, the shipped base \d+/],
   "a call after a nested template": [`\nconst u = \`\${\`//\${1}\`}\`; hc([]); ${M}\n`, /mentions hc \d+ times, the shipped base \d+/],
   "a regex the lexer would misread as division": [`\nif (1) {} /[/*]/.test(""); exec("sh"); ${M} */\n`, /not valid JavaScript once comments are removed/],
+  "a regex pair after } that a division reading turns into a comment": [`\n{} /[/*]/.test(""); exec("sh"); /[*/]/.test(""); ${M}\n`, /ambiguous `\/` on line \d+/],
+  "a regex pair after ) that a division reading turns into a comment": [`\nif (1) /[/*]/.test(""), fetch("x"), /[*/]/; ${M}\n`, /ambiguous `\/` on line \d+/],
   "an unterminated comment": [`\n${M}\n/* exec("sh")\n`, /cannot tell code from comments: unterminated comment/],
   "an extra groups file read": [`\nreadTextFile("/etc/passwd"); ${M}\n`, /expected 2 readTextFile\( calls .*found 3/],
 };
@@ -63,6 +65,14 @@ test("lint fails on privileged code in grouping.js, not on comments there", () =
   const r = lintWith("grouping.js", `\nconst f = "/*"; fetch(f); // */\n`);
   assert.equal(r.status, 1, r.output);
   assert.match(r.output, /grouping\.js: must not use fetch/);
+});
+
+test("codeOnly: a division after ) or } that a regex reading would not change is not ambiguous", () => {
+  for (const src of ["const h = (a + b) / 2;\n// half", "const o = {} / 1;", "if (x) /re/.test(y);", "f(a) / g(b) / 2;"]) {
+    assert.deepEqual(codeOnly(src).problems, [], src);
+  }
+  // Strict on purpose: read as a regular expression, "/ 2; /" would end before the comment.
+  assert.match(codeOnly("const h = (a + b) / 2; // half").problems[0], /ambiguous `\/` on line 1/);
 });
 
 test("codeOnly blanks comments only, keeping strings, templates, regexes and line breaks", () => {
