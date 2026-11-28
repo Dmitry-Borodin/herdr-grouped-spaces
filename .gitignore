@@ -1,0 +1,29 @@
+# Dependencies and build output
+node_modules/
+.build/
+dist/
+build/
+coverage/
+*.tgz
+
+# Environment files, keys and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.npmrc
+
+# Herdr runtime files written next to mods and layouts
+*.error
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

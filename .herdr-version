@@ -1,0 +1,6 @@
+# Herdr release the mods in this repository are tested against (CI channel "pinned").
+# Format: <component> <version> <sha256 of the linux-x86_64 archive>
+# Values come from https://releases.herdr.dev/<component>/<version>/manifest.json.
+# Print a pin for the current upstream release with: scripts/herdr-install.sh pin
+app 0.1.18 8a11edd79dd40b349f7286cf51910b62e21136daf8f03005a9fd2c4dc5830f83
+core 0.1.22 3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df

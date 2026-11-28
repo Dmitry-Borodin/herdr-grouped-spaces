@@ -1,0 +1,63 @@
+name: Herdr
+
+# Runs this repository's mods and layouts on a real Herdr Desktop release: `herdr-app check` on each
+# mod folder, then the real window on a virtual X display (Xvfb with Mesa's software Vulkan driver)
+# with each repository layout shown. Called by CI (pinned release) and Herdr latest (weekly).
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: pinned (.herdr-version) or latest (releases.herdr.dev latest.json)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  herdr:
+    name: Herdr ${{ inputs.channel }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      HERDR_DIR: ${{ github.workspace }}/.build/herdr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve Herdr release
+        id: release
+        run: |
+          scripts/herdr-install.sh resolve "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
+      # Only the release archives are cached; herdr-install.sh verifies their SHA-256 on every run
+      # and downloads again on a mismatch, so a cache entry cannot change what is tested.
+      - name: Cache Herdr downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] # v6.1.0
+        with:
+          path: .build/herdr/downloads
+          key: herdr-linux-x86_64-app-${{ steps.release.outputs.app_version }}-core-${{ steps.release.outputs.core_version }}
+      - name: Install Herdr
+        run: |
+          bin="$(scripts/herdr-install.sh install "$CHANNEL" "$HERDR_DIR")"
+          printf '%s\n' "$bin" >>"$GITHUB_PATH"
+          printf 'HERDR_BIN=%s\n' "$bin" >>"$GITHUB_ENV"
+          "$bin/herdr-app" --version
+          "$bin/herdr-core" --version
+      - name: herdr-app check each mod
+        run: scripts/herdr-check.sh
+      - name: Install virtual display and software Vulkan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            xvfb mesa-vulkan-drivers libvulkan1 libxkbcommon0 libxkbcommon-x11-0 libxcb1
+      - name: Open the Herdr window with each layout
+        run: scripts/herdr-smoke.sh "$HERDR_BIN" .build/herdr-smoke
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: herdr-${{ inputs.channel }}-${{ steps.release.outputs.app_version }}-${{ github.run_attempt }}
+          path: .build/herdr-smoke/
+          retention-days: 7
+          if-no-files-found: ignore

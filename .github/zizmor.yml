@@ -1,0 +1,3 @@
+# Suppress findings with inline `# zizmor: ignore[rule]` comments next to their reason, not by
+# line number here: line-number ignores silently stop matching when a workflow shifts.
+rules: {}
