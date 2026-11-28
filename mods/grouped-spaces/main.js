@@ -577,8 +577,9 @@ export default class Spaces extends View {
     const usable = (m) => this.groupFiles[m]?.state?.status === "ok";
     const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000 && usable(m));
     const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.unsaved && !run.waiting && usable(m));
+    const newer = files.filter(([, f]) => f.state.status === "ok" && f.state.notice); // grouped-spaces: a compatible newer schema
     let text;
-    if (bad.length || stuck.length || capped.length) {
+    if (bad.length || stuck.length || capped.length || newer.length) {
       text = [
         ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
         ...capped.map(([m, run]) => `${name(m)}: order not saved: another screen disagrees or writes fail.${
@@ -588,7 +589,8 @@ export default class Spaces extends View {
         if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);
         const what = f.state.status === "unsupported" ? "uses an unsupported schema" : "is not used";
         return `${name(m)}: ~/${FILE} ${what}:\n${shown.join("\n")}`;
-      })].join("\n\n");
+      }),
+        ...newer.map(([m, f]) => `${name(m)}: ~/${FILE} is ${f.state.notice}.`)].join("\n\n");
     } else if (files.every(([, f]) => f.state.status === "missing")) {
       text = `No groups file. Spaces are grouped by ~/${FILE} on their machine.`;
     } else return null;

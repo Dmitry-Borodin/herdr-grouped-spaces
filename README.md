@@ -140,7 +140,9 @@ hand-edited file. The mod only reads it, so the writer owns its content.
 
 - Write the file atomically (write a temporary file in the same directory, then rename) so the mod
   never reads a partial file.
-- Write `"schema": 1`; the mod ignores schemas it does not know.
+- Write `"schema": 1`. A later schema that old readers can still read sets `"compatible": 1`;
+  without it, a mod that knows only schema 1 shows no groups for that file
+  ([versioning](docs/groups-file.md#versioning)).
 - Keep group ids and order stable: ids remember which groups are folded, and the sidebar uses file
   order.
 
@@ -150,7 +152,7 @@ Subyard is not required to use the mod.
 
 ## Fallback and troubleshooting
 
-If the groups file is missing, invalid, or has an unknown schema, the sidebar for that machine
+If the groups file is missing, invalid, or has an unsupported schema, the sidebar for that machine
 behaves exactly like the shipped flat `spaces` sidebar. A dim `i` beside the header's `+` says why:
 its tooltip lists the problems per machine. A missing file is noted only when no machine has a
 usable one.
@@ -158,7 +160,7 @@ usable one.
 | Symptom | Check |
 |---|---|
 | Sidebar is flat, no note | The layout in use is not `main-grouped` (`herdr-app status`), or another machine has a usable file. |
-| Sidebar is flat, with a note | No file, an invalid file or an unknown schema; hover the note for the reason. |
+| Sidebar is flat, with a note | No file, an invalid file or an unsupported schema; hover the note for the reason. |
 | A space is outside its group | Its id or folder does not match the group's rules ([matching](docs/groups-file.md#which-group-a-space-joins)). |
 | Groups are stale | The file is re-read within a minute while the window is in front; switching layouts reads it at once. |
 | The mod fails to load | Run `herdr-app check ~/.config/herdr-app/mods/grouped-spaces` and `herdr-app status`. |

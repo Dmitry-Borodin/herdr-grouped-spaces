@@ -160,6 +160,18 @@ test("groups: headers in file order, members indented, empty groups hidden, orde
   assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), []);
 });
 
+test("groups: a newer compatible schema groups the same and notes what was read", async () => {
+  const newer = JSON.parse(GROUPS);
+  Object.assign(newer, { schema: 2, compatible: 1, later: {} });
+  newer.groups[0].icon = "rocket";
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: JSON.stringify(newer) } });
+  const { second } = settleRender(view);
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+  assert.equal(list(second).filter((el) => idOf(el).startsWith("group-")).length, 2);
+  assert.equal(noteText(second),
+    `This computer: ~/${FILE} is written for schema 2; showing what schema 1 understands.`);
+});
+
 test("groups: folding hides members, shows a count and attention, and is kept per client", async () => {
   const store = storage();
   const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, store });
@@ -642,9 +654,8 @@ test("settling: changing git and a changed file each move once, then the order h
   assert.deepEqual(order(), ["tool", "main", "tree", "nested", "orphan", "notes"]);
 });
 
-test("colors: prototype names are rejected by the file and never reach the theme", async () => {
-  assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color: "constructor", folders: ["/a"] }] })).problems,
-    ["groups[0].color: must be a theme color name or #rrggbb"]);
+test("colors: prototype names are read as the default color and never reach the theme", async () => {
+  assert.equal(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color: "constructor", folders: ["/a"] }] })).groups[0].color, null);
   const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   // Even a state that slipped past parsing draws a dim dot instead of a prototype function.
   for (const bad of ["constructor", "toString", "valueOf", "nonsense"]) {
