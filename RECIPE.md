@@ -91,5 +91,6 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   in it, a linked worktree of it, another project and a plain folder puts them in the order
   checkout, worktree, nested repo, other project, plain folder (`herdr-app ls`), and the sidebar
   shows one header per group (`scripts/herdr-smoke.sh` does this on a real window).
-- Clicking a header folds it, and a fold survives switching layouts.
+- Clicking a header folds it (count and attention mark on the header), and a new copy of the
+  sidebar starts with the same folds (`localStorage` `groups.folded`).
 - `herdr-app status` reports no errors and the log has no mod errors.
