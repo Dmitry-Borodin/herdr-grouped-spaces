@@ -61,7 +61,7 @@ A group:
 |---|---|---|
 | `id` | yes | Unique within the file, `[A-Za-z0-9._-]{1,64}`. Also the key that remembers whether the group is folded, so keep it stable. |
 | `title` | no | What the header shows, up to 80 characters. Default: `id`. |
-| `color` | no | The header's dot: a Herdr theme color name (`ansi1` … `ansi6`, `accent`, …) or `#rrggbb`. Default: a dim dot. |
+| `color` | no | The header's dot: `#rrggbb`, or one of Herdr's theme color names: `ansi0` … `ansi15`, `background`, `surface`, `canvas`, `chrome`, `popover`, `raised`, `hover`, `selected`, `border`, `input`, `foreground`, `muted`, `dim`, `accent`, `accent_foreground`, `solid`, `solid_foreground`, `selection`, `working`, `blocked`, `done`, `idle`, `unknown`. Default: a dim dot. |
 | `main` | no | The project's main checkout, an absolute path. Its space comes first in the group. Default: the first entry of `folders`. |
 | `folders` | one of these two | Absolute POSIX paths (start with `/`, no `~`), at most 64. A space belongs to the group when its folder is one of them or inside one. |
 | `spaces` | one of these two | Space ids, at most 500, as that machine knows them (`herdr-app ls` lists them). For a remote machine, the id with or without the `<machine>/` prefix Herdr shows. |
@@ -77,7 +77,8 @@ For each space, the first rule that matches wins:
 1. **Space id:** a group lists the space's id in `spaces`.
 2. **Folder:** the space's folder (where its terminals start) is one of a group's `folders` or
    inside one. Paths match by whole segments: `/srv/acme` holds `/srv/acme/src` but not
-   `/srv/acme-old`. The longest matching folder wins; on a tie, the earlier group.
+   `/srv/acme-old`. The longest matching folder wins; on a tie, the earlier group. A space with
+   an empty folder (it starts in its machine's home) never matches a folder rule; list its id.
 3. **Worktree repo:** for a linked Git worktree that rule 2 did not place, the same folder rule on
    its repository's Git directory (`git rev-parse --git-common-dir`). A worktree checked out under
    `~/.herdr/worktrees/` therefore joins the group of the repository it came from.
@@ -95,9 +96,13 @@ spaces are hidden. Inside a group:
 3. worktrees whose own checkout is not open.
 
 Otherwise the previous order is kept. Spaces in no group follow, in their previous order, without a
-header. The mod saves the order with Herdr's own `space.move`, as the shipped sidebar does for
+header. Until git has answered for every space on a machine (at most 10 seconds after a space
+appears), that machine's spaces keep their current order and show no headers, so a worktree is
+never moved before the mod knows which repository it belongs to. The mod saves the order with Herdr's own `space.move`, as the shipped sidebar does for
 worktrees, so the numbered space shortcuts, next and previous space and other connected screens follow the
-sidebar. Fold state is kept per screen and is not shared.
+sidebar. Fold state is kept per screen and is not shared. A space can be dragged only among the
+spaces of its own group and kind (main checkout, other repos, other worktrees), since any other
+drop would be put back.
 
 ## Errors
 

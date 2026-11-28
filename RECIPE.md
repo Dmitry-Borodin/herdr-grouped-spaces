@@ -19,8 +19,8 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - **Group header** (26px tall, 8px side padding, 7px gaps, 12px text, rounded 6px, `hover`
   background on hover): an 11px chevron (down when open, right when folded), an 8px dot in the
   group's color (`ansi1`…`ansi6` drawn with the avatar colors `#d9649a`, `#3fae6a`, `#e3814f`,
-  `#5b8def`, `#8b7cf6`, `#22a99a`; other theme names from the theme; `#rrggbb` as given; `dim`
-  without a color) and the title in `foreground`, truncated. A folded header adds, on the right, a
+  `#5b8def`, `#8b7cf6`, `#22a99a`; Herdr's other theme color names from the theme; `#rrggbb` as
+  given; `dim` without a color or for anything else) and the title in `foreground`, truncated. A folded header adds, on the right, a
   `●` in the status color when a hidden space is blocked or done, and the number of hidden spaces
   in 11px `dim` text.
 - **Rows**: Herdr's own space rows (avatar, name, repo and branch only where unusual,
@@ -38,13 +38,17 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - Agent status: rows show it as in Herdr (blocked and done speak up, working and idle stay quiet).
   A folded group shows a `●` when any hidden space is blocked or done.
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
-  drag only drops within the same group (and the same machine).
+  drag only drops within the same group and kind (main checkout, other repos, other worktrees)
+  and the same machine, because grouping would put any other drop back.
 - The group order is saved with `space.move`, as Herdr saves worktree nesting, so the numbered
   space shortcuts, next/previous space and other screens follow the sidebar.
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
   most every 5s), when a machine becomes ready, and every 60s while the window is in front. A
   failed read keeps the last good groups.
 - A missing, invalid or unsupported file changes nothing but the `i` note.
+- At start, and when a space appears or moves to another folder, that machine keeps its current
+  order without headers until git has answered for all its spaces (at most 10s), so nothing is
+  moved on half-known information.
 
 ## Built from
 
@@ -73,6 +77,10 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   home-relative path.
 - Remote space ids carry a `<machine>/` prefix; files on that machine may list either form.
 - Keep worktree units whole: a worktree nested under its open checkout moves with it.
+- Do not group before git has answered: a worktree joins its group through git, so grouping
+  early persists an order (`space.move`) that is moved back a moment later.
+- Theme lookups by a name from the file must use only Herdr's color names: `constructor` and
+  friends would return prototype functions.
 - `ml_auto()` collapsed the header row in Herdr 0.1.18 (the `+` vanished); the note fills the gap
   with `flex_1()` and right-aligns its mark instead. `ⓘ` is missing from some fonts, so the mark is
   drawn.

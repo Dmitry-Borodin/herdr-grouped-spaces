@@ -8,8 +8,15 @@ export const FILE = ".config/herdr-grouped-spaces/groups.json";
 export const LIMITS = { bytes: 256 * 1024, groups: 200, folders: 64, spaces: 500, title: 80 };
 
 const ID = /^[A-Za-z0-9._-]{1,64}$/;
-// A theme color name (ansi4, accent, ...) or #rrggbb.
-const COLOR = /^(?:#[0-9A-Fa-f]{6}|[A-Za-z][A-Za-z0-9_]{0,31})$/;
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+// Herdr's theme color names (herdr.d.ts, theme()).
+export const THEME_COLORS = Object.freeze([
+  "background", "surface", "canvas", "chrome", "popover", "raised", "hover", "selected", "border", "input",
+  "foreground", "muted", "dim", "accent", "accent_foreground", "solid", "solid_foreground", "selection",
+  "working", "blocked", "done", "idle", "unknown",
+  ...Array.from({ length: 16 }, (_, i) => `ansi${i}`),
+]);
+const isColor = (v) => typeof v === "string" && (HEX.test(v) || THEME_COLORS.includes(v));
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isPath = (v) => typeof v === "string" && v.startsWith("/") && v.length <= 4096 && !v.includes("\0");
@@ -77,7 +84,7 @@ function parseGroup(g, at, problems) {
   if ("title" in g && (typeof g.title !== "string" || [...g.title].length > LIMITS.title)) {
     problems.push(`${at}.title: must be a string of up to ${LIMITS.title} characters`);
   }
-  if ("color" in g && (typeof g.color !== "string" || !COLOR.test(g.color))) {
+  if ("color" in g && !isColor(g.color)) {
     problems.push(`${at}.color: must be a theme color name or #rrggbb`);
   }
   if ("main" in g && !isPath(g.main)) problems.push(`${at}.main: must be an absolute path (no ~)`);
@@ -138,7 +145,8 @@ export function matchGroup(row, groups) {
 // rows: the shipped sidebar's rows in its order, { id, machine, folder, repo, linked, tree }
 //   (repo: the git common dir or null; tree: set on a worktree row nested under the row before).
 // stateByMachine: machineKey -> parseGroups() result.
-// -> { order: ids, groupOf: { id: { key, title, color } } }
+// -> { order: ids, groupOf: { id: { key, title, color, rank } } }
+//   rank: 0 main checkout, 1 other repos and folders, 2 worktrees whose checkout is not open.
 // A row and the worktree rows under it move together. Each machine keeps the places its rows
 // had among all rows; inside them its groups come first, in file order, then rows in no group.
 export function arrange(rows, stateByMachine) {
@@ -171,8 +179,8 @@ export function arrange(rows, stateByMachine) {
         return head.linked ? 2 : 1;
       };
       const key = JSON.stringify([machine || null, g.id]);
-      for (const u of list.map((u, i) => [rank(u), i, u]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2])) {
-        for (const r of u.rows) groupOf[r.id] = { key, title: g.title, color: g.color };
+      for (const [r0, , u] of list.map((u, i) => [rank(u), i, u]).sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+        for (const r of u.rows) groupOf[r.id] = { key, title: g.title, color: g.color, rank: r0 };
         sorted.push(u);
       }
     }

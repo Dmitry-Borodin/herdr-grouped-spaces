@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { FILE, LIMITS, SCHEMA, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
+import { FILE, LIMITS, SCHEMA, THEME_COLORS, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const ok = (groups) => {
@@ -127,9 +127,9 @@ test("arrange: groups in file order, unmatched rows last in shipped order", () =
   const { order, groupOf } = arrange(rows, { "": state });
   assert.deepEqual(order, ["a1", "t1", "t2", "n1", "n2"]);
   assert.deepEqual(groupOf, {
-    a1: { key: '[null,"acme"]', title: "acme", color: null },
-    t1: { key: '[null,"tools"]', title: "Tools", color: null },
-    t2: { key: '[null,"tools"]', title: "Tools", color: null },
+    a1: { key: '[null,"acme"]', title: "acme", color: null, rank: 1 },
+    t1: { key: '[null,"tools"]', title: "Tools", color: null, rank: 1 },
+    t2: { key: '[null,"tools"]', title: "Tools", color: null, rank: 1 },
   });
 });
 
@@ -208,4 +208,15 @@ test("the JSON Schema in docs states the same limits", () => {
   assert.equal(group.folders.maxItems, LIMITS.folders);
   assert.equal(group.spaces.maxItems, LIMITS.spaces);
   assert.equal(group.title.maxLength, LIMITS.title);
+});
+
+test("colors: #rrggbb and Herdr's theme names only", () => {
+  const schema = JSON.parse(readFileSync(new URL("../docs/groups.schema.json", import.meta.url), "utf8"));
+  assert.deepEqual(schema.$defs.group.properties.color.anyOf[1].enum, [...THEME_COLORS]);
+  for (const color of ["#a1B2c3", "ansi0", "ansi15", "accent", "solid_foreground"]) {
+    assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, color);
+  }
+  for (const color of ["constructor", "toString", "valueOf", "__proto__", "ansi16", "red", "#abc", 4]) {
+    assert.equal(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color, folders: ["/a"] }] })).status, "invalid", String(color));
+  }
 });

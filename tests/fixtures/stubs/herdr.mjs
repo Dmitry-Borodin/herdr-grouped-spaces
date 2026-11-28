@@ -6,7 +6,13 @@ export const machines = () => clone(env.machines);
 export const panes = () => clone(env.panes);
 export const layout = () => env.layout;
 export const window = () => env.window;
-export const theme = () => new Proxy({}, { get: (_, k) => (typeof k === "string" ? `t.${k}` : undefined) });
+// Herdr's theme color names (herdr.d.ts); any other key is undefined, as in a real theme.
+const THEME = new Set([
+  "background", "surface", "canvas", "chrome", "popover", "raised", "hover", "selected", "border", "input",
+  "foreground", "muted", "dim", "accent", "accent_foreground", "solid", "solid_foreground", "selection",
+  "working", "blocked", "done", "idle", "unknown", ...Array.from({ length: 16 }, (_, i) => `ansi${i}`),
+]);
+export const theme = () => new Proxy({}, { get: (_, k) => (THEME.has(k) ? `t.${k}` : undefined) });
 export const shared = (key) => env.shared[key];
 export const setShared = (key, value) => { env.shared[key] = value; env.runs.push(["setShared", key, value]); };
 export const run = (name, args) => { env.runs.push([name, args]); return null; };
@@ -16,11 +22,13 @@ export const checking = () => false;
 export const hc = async (args) => { env.privileged.push(["hc", args]); return { code: 0, stdout: '{"machines":[]}', stderr: "" }; };
 export const exec = async (...args) => { env.privileged.push(["exec", args]); throw new Error("exec is not available in tests"); };
 export const watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
-// env.files: path or "machine:path" -> text; an Error rejects; absent -> null.
+// env.files: path or "machine:path" -> text; an Error rejects; NEVER never settles; absent -> null.
+export const NEVER = Symbol("never settles");
 export const readTextFile = async (path, options) => {
   const key = options?.on ? `${options.on}:${path}` : path;
   env.reads.push(key);
   const value = env.files[key];
   if (value instanceof Error) throw value;
+  if (value === NEVER) return new Promise(() => {});
   return value ?? null;
 };

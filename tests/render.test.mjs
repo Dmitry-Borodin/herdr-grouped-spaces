@@ -11,9 +11,10 @@ register("./fixtures/stubs/hooks.mjs", import.meta.url);
 const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./fixtures/stubs/env.mjs");
 const { default: Base } = await import(`../base/${pinnedVersion()}/spaces/main.js`);
 const { default: Grouped } = await import("../mods/grouped-spaces/main.js");
-const { FILE } = await import("../mods/grouped-spaces/grouping.js");
+const { FILE, parseGroups } = await import("../mods/grouped-spaces/grouping.js");
 
 const LOCAL_FILE = `/home/test/${FILE}`;
+const { NEVER } = await import("./fixtures/stubs/herdr.mjs");
 
 function storage(entries = {}) {
   const map = new Map(Object.entries(entries));
@@ -22,7 +23,7 @@ function storage(entries = {}) {
 
 // spaces: [{ id, folder, machine?, active?, status?, repo?, linked? }]; repo/linked become the git
 // info the shipped mod would have looked up (its exec is not available here).
-async function mount(Mod, spaces, { files = {}, store = storage(), machines } = {}) {
+async function mount(Mod, spaces, { files = {}, store = storage(), machines, git = true } = {}) {
   fresh({
     files,
     spaces: spaces.map(({ repo, linked, ...s }) => ({ name: s.id.split("/").pop(), machine: null, active: false, status: null, tabs: [], ...s })),
@@ -33,16 +34,19 @@ async function mount(Mod, spaces, { files = {}, store = storage(), machines } = 
   const cx = { notified: 0, timer: { every() {} }, notify() { this.notified++; }, spawn(fn) { tasks.push(fn(cx)); } };
   const view = new Mod();
   view.init({}, cx);
-  for (const s of spaces) {
-    if (!s.repo) continue;
-    const machine = s.machine ?? null;
-    view.git[JSON.stringify([machine, s.folder])] = {
-      name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
-    };
-  }
+  const learn = (list = spaces) => { for (const s of list) learnGit(view, s); };
+  if (git) learn();
   const settle = async () => { while (tasks.length) await tasks.shift(); };
   await settle();
-  return { view, cx, settle, store };
+  return { view, cx, settle, store, learn };
+}
+
+// What the shipped mod's git check would have stored for a space's place: null for no repo.
+function learnGit(view, s) {
+  const machine = s.machine ?? null;
+  view.git[JSON.stringify([machine, s.folder])] = s.repo ? {
+    name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
+  } : null;
 }
 
 // Apply the space.move batch the view asked for, as the core would.
@@ -183,7 +187,7 @@ test("groups: the active row's place counts headers; a folded group has none", a
   assert.equal(view.activeAt, -1);
 });
 
-test("groups: a drag only targets rows of the same group", async () => {
+test("groups: a drag only targets rows of the same group and rank", async () => {
   const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   const items = list(settleRender(view).second);
   view.pressed = "nested";
@@ -193,7 +197,10 @@ test("groups: a drag only targets rows of the same group", async () => {
   handlers(findById(items[6], "space-tool")).on_mouse_move({}, cx);
   assert.equal(view.over, null);
   handlers(findById(items[4], "space-orphan")).on_mouse_move({}, cx);
-  assert.equal(view.over, "orphan");
+  assert.equal(view.over, null, "same group, another rank: grouping would undo the drop");
+  view.pressed = "main";
+  handlers(findById(items[2], "space-tree")).on_mouse_move({}, cx);
+  assert.equal(view.over, "tree");
 });
 
 test("groups: the narrow rail draws a thin colored header that folds", async () => {
@@ -266,4 +273,109 @@ test("the mod never runs programs or writes files", async () => {
   const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   settleRender(view);
   assert.deepEqual(env.privileged.map((p) => p[0]), ["hc"]); // the shipped machine list, as in base
+});
+
+const moveCount = () => env.runs.filter((r) => r[0] === "space.move").length;
+const STARTUP = [
+  { id: "acme", folder: "/srv/acme/src", repo: "/srv/acme/src/.git" },
+  { id: "fx", folder: "/wt/fx", repo: "/srv/acme/src/.git", linked: true },
+  { id: "web", folder: "/srv/web" },
+];
+const STARTUP_FILE = JSON.stringify({ schema: 1, groups: [
+  { id: "acme", folders: ["/srv/acme"] }, { id: "web", folders: ["/srv/web"] },
+] });
+
+test("start: nothing moves before git has answered, and a worktree then joins its group in place", async () => {
+  const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  view.render();
+  view.render();
+  assert.equal(moveCount(), 0, "no order is persisted from incomplete git info");
+  assert.deepEqual(view.groupOf, {}, "drawn flat while waiting");
+  learn([STARTUP[0]]);
+  view.render();
+  assert.equal(moveCount(), 0, "still waiting for the worktree's git");
+  learn();
+  const items = list(view.render());
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(ids(items), ['group-[null,"acme"]', "space-acme", "space-fx", 'group-[null,"web"]', "space-web"]);
+  assert.deepEqual(order(), ["acme", "fx", "web"]);
+});
+
+test("start: a space whose git never answers is grouped after the grace period", async () => {
+  const { view } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  view.render();
+  assert.deepEqual(view.groupOf, {});
+  for (const id of Object.keys(view.groupSeen)) view.groupSeen[id] -= 10000;
+  view.render();
+  assert.equal(view.groupOf.web.key, '[null,"web"]');
+});
+
+test("settling: changing git and a changed file each move once, then the order holds", async () => {
+  const { view, cx, settle, learn } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, git: false });
+  view.render();
+  learn(LOCAL.slice(0, 3));
+  view.render();
+  assert.equal(moveCount(), 0);
+  learn();
+  view.render();
+  assert.ok(moveCount() > 0);
+  flush();
+  env.runs.length = 0;
+  for (let i = 0; i < 3; i++) view.render();
+  assert.equal(moveCount(), 0, "no extra moves once settled");
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+  // The file changes: tools first now. Read by the minute fallback.
+  const swapped = JSON.parse(GROUPS);
+  swapped.groups.reverse();
+  env.files[LOCAL_FILE] = JSON.stringify(swapped);
+  view.checkGroups(view.groupFiles[""].readAt + 60000, env.spaces, cx);
+  await settle();
+  view.render();
+  view.render();
+  flush();
+  env.runs.length = 0;
+  for (let i = 0; i < 3; i++) view.render();
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(order(), ["tool", "main", "tree", "nested", "orphan", "notes"]);
+  // A cd into an unknown place waits for git again instead of moving rows around.
+  env.spaces.find((s) => s.id === "notes").folder = "/srv/acme/scratch";
+  view.render();
+  assert.equal(moveCount(), 0);
+});
+
+test("colors: prototype names are rejected by the file and never reach the theme", async () => {
+  assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color: "constructor", folders: ["/a"] }] })).problems,
+    ["groups[0].color: must be a theme color name or #rrggbb"]);
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  // Even a state that slipped past parsing draws a dim dot instead of a prototype function.
+  for (const bad of ["constructor", "toString", "valueOf", "nonsense"]) {
+    view.groupFiles[""].state.groups[0].color = bad;
+    const head = list(view.render())[0];
+    const dot = children(head).find((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg"));
+    assert.deepEqual(calls(dot).find((x) => x[0] === "bg"), ["bg", "t.dim"]);
+  }
+});
+
+test("folds of groups gone from a loaded file are dropped when folds are saved", async () => {
+  const store = storage({ "groups.folded": JSON.stringify(['[null,"gone"]', '["cloud","kept"]']) });
+  const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, store });
+  settleRender(view);
+  handlers(list(view.render())[0]).on_click({}, cx);
+  assert.deepEqual(JSON.parse(store.map.get("groups.folded")).sort(), ['["cloud","kept"]', '[null,"acme"]']);
+});
+
+test("a groups file read that never settles is given up after 30 s", async () => {
+  const { view, cx, settle } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const t0 = view.groupFiles[""].readAt;
+  env.files[LOCAL_FILE] = NEVER;
+  view.checkGroups(t0 + 60000, env.spaces, cx); // the minute fallback starts a read that hangs
+  assert.equal(env.reads.length, 2);
+  view.checkGroups(t0 + 85000, env.spaces, cx);
+  assert.equal(env.reads.length, 2, "not given up yet, nothing due");
+  env.files[LOCAL_FILE] = "{";
+  view.checkGroups(t0 + 120000, env.spaces, cx); // 60 s after the stuck read: given up, read again
+  assert.equal(env.reads.length, 3);
+  await Promise.race([settle(), new Promise((r) => setTimeout(r, 50))]);
+  assert.equal(view.groupFiles[""].state.status, "invalid");
+  assert.equal(view.groupFiles[""].reading, false);
 });

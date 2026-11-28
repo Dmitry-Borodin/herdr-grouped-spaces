@@ -15,6 +15,8 @@ import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, set
 // grouped-spaces: the groups file is read, never written; grouping.js has no imports.
 import { readTextFile, home } from "herdr";
 import { FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js";
+const GIT_GRACE = 10000; // ms a space's git may take before it is grouped without it
+const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -124,7 +126,7 @@ export default class Spaces extends View {
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
     if (due.size) this.refreshGit(due, cx);
-    this.checkGroups(now, sp, cx); // grouped-spaces:
+    try { this.checkGroups(now, sp, cx); } catch (e) { console.log(`grouped-spaces: ${e?.message ?? e}`); } // grouped-spaces:
     if (sp.some((s) => !this.shown.has(s.id)) || this.orderingDue(now)) cx.notify();
   }
 
@@ -315,7 +317,8 @@ export default class Spaces extends View {
   // docs/groups-file.md). Everything from here to the next shipped method is this mod's.
   initGroups(cx) {
     this.groupFiles = {}; // machineKey -> { state, sig, readAt, wanted, ready, reading }
-    this.groupOf = {}; // space -> { key, title, color } at the last ordered()
+    this.groupOf = {}; // space -> { key, title, color, rank } at the last ordered()
+    this.groupSeen = {}; // space -> when ordered() first saw it (for GIT_GRACE)
     try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
     this.checkGroups(Date.now(), spaces(), cx);
   }
@@ -333,41 +336,67 @@ export default class Spaces extends View {
       if (ready[m] && !f.ready) f.wanted = true;
       f.ready = Boolean(ready[m]);
       const since = now - f.readAt;
+      // A read that never settles (a stuck machine) must not stop later reads.
+      if (f.reading && since >= READ_TIMEOUT) f.reading = false;
       if (!f.reading && ((f.wanted && since >= 5000) || (window()?.active && since >= 60000))) this.readGroups(m, now, cx);
     }
   }
 
   readGroups(m, now, cx) {
     const f = this.groupFiles[m];
-    Object.assign(f, { reading: true, wanted: false, readAt: now });
+    const read = (f.read ?? 0) + 1;
+    Object.assign(f, { reading: true, wanted: false, readAt: now, read });
     cx.spawn(async (cx) => {
+      let state = null;
       try {
         // A remote read starts in that machine's home, which does not expand "~".
         const text = m ? await readTextFile(FILE, { on: m }) : await readTextFile(`${home().replace(/\/+$/, "")}/${FILE}`);
-        f.state = parseGroups(text);
+        state = parseGroups(text);
       } catch {
         // Unreachable, or over the 1 MiB read limit: keep the last good state.
       }
+      if (f.read !== read) return; // given up on (READ_TIMEOUT); a newer read owns the state
+      if (state) f.state = state;
       f.reading = false;
       cx.notify();
     });
   }
 
   // The shipped rows in group order; unchanged while no machine has a usable file.
-  arranged(out) {
+  // A machine is grouped only once git has answered for each of its spaces' places (or
+  // GIT_GRACE passed): a worktree joins its group through git, so grouping earlier would persist
+  // an order that moves back a moment later. Until then its rows keep their current (persisted)
+  // order, so nothing moves.
+  arranged(out, ps) {
     this.groupOf = {};
     const states = {};
     for (const [m, f] of Object.entries(this.groupFiles ?? {})) states[m] = f.state;
     if (!Object.values(states).some((s) => s?.status === "ok")) return out;
     try {
+      const now = Date.now();
+      const seen = {};
+      const waiting = new Set();
+      for (const r of out) {
+        seen[r.w.id] = this.groupSeen?.[r.w.id] ?? now;
+        const known = where(r.w, ps) in this.git || now - seen[r.w.id] >= GIT_GRACE;
+        if (!known) waiting.add(machineKey(r.w.machine));
+      }
+      this.groupSeen = seen;
+      for (const m of waiting) delete states[m];
       const rows = out.map((r) => ({
         id: r.w.id, machine: r.w.machine ?? null, folder: r.w.folder ?? "",
         repo: r.g?.repo ? JSON.parse(r.g.repo)[1] : null, linked: Boolean(r.g?.linked), tree: r.tree,
       }));
       const { order, groupOf } = arrange(rows, states);
       const byId = new Map(out.map((r) => [r.w.id, r]));
-      const next = order.map((id) => byId.get(id));
+      let next = order.map((id) => byId.get(id));
       if (next.length !== out.length || next.some((r) => !r)) return out;
+      if (waiting.size) {
+        // Waiting machines' rows refill their own places in spaces() order (r.i).
+        const queue = {};
+        for (const m of waiting) queue[m] = next.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
+        next = next.map((r) => (waiting.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
+      }
       this.groupOf = groupOf;
       return next;
     } catch (e) {
@@ -403,10 +432,21 @@ export default class Spaces extends View {
   }
 
   groupHead(g, members, folded, t, collapsed) {
-    const color = !g.color ? t.dim : g.color.startsWith("#") ? g.color : (MARK[g.color] ?? t[g.color] ?? t.dim);
+    const c = g.color;
+    const color = !c ? t.dim : c.startsWith("#") ? c : Object.hasOwn(MARK, c) ? MARK[c] : typeof t[c] === "string" ? t[c] : t.dim;
     const toggle = (_e, cx) => {
       if (folded) this.groupsFolded.delete(g.key);
       else this.groupsFolded.add(g.key);
+      // Forget folds of groups gone from a loaded file; keep those of machines not read yet.
+      const live = new Set(), loaded = new Set();
+      for (const [m, f] of Object.entries(this.groupFiles)) if (f.state?.status === "ok") {
+        loaded.add(m);
+        for (const grp of f.state.groups) live.add(JSON.stringify([m || null, grp.id]));
+      }
+      for (const key of this.groupsFolded) {
+        const [m] = JSON.parse(key);
+        if (loaded.has(m ?? "") && !live.has(key)) this.groupsFolded.delete(key);
+      }
       localStorage.setItem("groups.folded", JSON.stringify([...this.groupsFolded]));
       cx.notify();
     };
@@ -481,7 +521,7 @@ export default class Spaces extends View {
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
-    out.splice(0, out.length, ...this.arranged(out)); // grouped-spaces: group order, persisted below
+    out.splice(0, out.length, ...this.arranged(out, ps)); // grouped-spaces: group order, persisted below
     // Simulate the batch so later indexes include earlier moves. An attempted
     // write can lose a sync conflict: allow the echo to settle before retrying.
     const order = sp.map(w => w.id);
@@ -648,9 +688,11 @@ export default class Spaces extends View {
       })
       .on_mouse_move((_e, cx) => {
         const source = spaces().find(s => s.id === this.pressed);
-        // grouped-spaces: a drop target only within the dragged space's group
+        // grouped-spaces: a drop target only within the dragged space's group and rank (main,
+        // repos, worktrees), the order grouping keeps, so a drop is never undone
         const over = source && (source.machine ?? null) === (w.machine ?? null)
-          && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key ? w.id : null;
+          && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
+          && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank ? w.id : null;
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
