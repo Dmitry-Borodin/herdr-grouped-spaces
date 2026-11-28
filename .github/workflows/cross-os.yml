@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: '43 6 * * 1'
   workflow_dispatch:
+  # TEMPORARY, removed before merge: proves the workflow on its own pull request, since
+  # workflow_dispatch needs the file on the default branch.
+  pull_request:
+    paths:
+      - .github/workflows/cross-os.yml
 
 permissions:
   contents: read
