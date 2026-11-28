@@ -499,13 +499,15 @@ test("writes that never land: a bounded burst, one send a minute for five minute
   const sendsBetween = (from, to) => sends.filter((t) => t >= from && t < to).length;
   const sends = [];
   const NOTE = /This computer: order not saved: another screen disagrees or writes fail\./;
-  let firstNote = null, gaps = 0;
+  let firstNote = null, gaps = 0, inFlight = null;
   const start = clock.now;
   const step = (until) => {
     for (; clock.now - start < until; clock.now += 500) {
       env.runs.length = 0;
       const tree = view.render(); // the core loses every write: no flush
       if (moveCount()) sends.push(clock.now - start);
+      // The fifth send a minute apart is in flight: not "stopped" yet.
+      if (moveCount() && sends.length === 6 + 5) inFlight = noteText(tree);
       // Once shown, the note stays on every render, also on the one that sends a backoff batch.
       const shown = NOTE.test(noteText(tree) ?? "");
       if (shown && firstNote === null) firstNote = clock.now - start;
@@ -518,6 +520,8 @@ test("writes that never land: a bounded burst, one send a minute for five minute
   assert.equal(sendsBetween(6 * 60000, 10 * 60000), 0, "stopped after five rounds");
   assert.ok(firstNote !== null && firstNote < 60000, `note from ${firstNote} ms`);
   assert.equal(gaps, 0, "renders without the note after it first showed");
+  assert.doesNotMatch(inFlight ?? "", /Stopped trying/, "while the last send is in flight");
+  assert.match(inFlight ?? "", /order not saved/);
   assert.match(noteText(view.render()), /Stopped trying until the file, the spaces or the connection change\./);
   // Drag still works there: only an unsettled machine has its drags turned off.
   const items = list(view.render());
@@ -536,6 +540,39 @@ test("writes that never land: a bounded burst, one send a minute for five minute
   view.render();
   assert.deepEqual(order(), sevenOrder);
   assert.equal(noteText(view.render()), null, "the note goes once the order lands");
+}));
+
+test("an order that held for a minute resets the limits; one that just landed does not", () => withClock(async () => {
+  const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
+  // The first batch lands; then another screen reorders twice, and each time this screen's
+  // batch lands again: three batches.
+  for (let k = 0; k < 3; k++) {
+    if (k) env.spaces.reverse();
+    env.runs.length = 0;
+    view.render();
+    assert.ok(moveCount() > 0, `batch ${k + 1}`);
+    flush();
+    view.render();
+    clock.now += 2000;
+  }
+  assert.deepEqual(order(), sevenOrder);
+  env.spaces.reverse(); // again, right after the third batch landed: held to the backoff pace
+  env.runs.length = 0;
+  view.render();
+  assert.equal(moveCount(), 0, "limits kept right after landing");
+  env.spaces.reverse();
+  for (let t = 0; t < 61000; t += 500) { view.render(); clock.now += 500; }
+  // After a minute of agreement the limits are fresh: two quick disagreements both get a batch
+  // (the backoff alone would allow only one a minute).
+  for (let k = 0; k < 2; k++) {
+    env.spaces.reverse();
+    env.runs.length = 0;
+    view.render();
+    assert.ok(moveCount() > 0, `fresh batch ${k + 1} after a minute of agreement`);
+    flush();
+    view.render();
+    clock.now += 2000;
+  }
 }));
 
 test("two screens that disagree for good stop after five backoff rounds, and start again when the file changes", () => withClock(async () => {

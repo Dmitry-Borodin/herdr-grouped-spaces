@@ -104,8 +104,8 @@ it last knew and saves nothing, and if git never answers for a space, the `i` no
 machine's groups are shown but not saved. A space at its machine's home needs no answer. If the
 order does not stick (two screens disagree because one has an older file, or writes fail), a
 screen sends at most three orders plus five retries of one that did not land, then one attempt a
-minute for five minutes, then none until a file, space, folder or repository changes or the machine
-reconnects; until the order lands, the `i` note says "order not saved: another screen disagrees or
+minute for five minutes, then none until a file, space, folder or repository changes, the machine
+reconnects or the order holds for a minute; until the order lands, the `i` note says "order not saved: another screen disagrees or
 writes fail". Retries are counted only
 while the machine is connected, so an outage does not use them up. Fold state is kept per screen and is not shared. A space can be dragged only among the
 spaces of its own group and kind (main checkout, other repos, other worktrees), since any other

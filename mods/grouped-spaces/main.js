@@ -438,7 +438,7 @@ export default class Spaces extends View {
         ]);
         const run = this.groupRun[m] ??= { inputs: null, batches: 0, retries: 0, landed: true, since: now };
         if (run.inputs !== inputs) {
-          Object.assign(run, { inputs, batches: 0, retries: 0, rounds: 0, landed: true, sentKey: null, sentAt: null, capped: false, unsaved: false });
+          Object.assign(run, { inputs, batches: 0, retries: 0, rounds: 0, landed: true, sentKey: null, sentAt: null, capped: false, unsaved: false, agreed: null });
         }
         if (settled) run.since = now;
         run.waiting = settled ? 0 : places.filter((k) => !answered(k)).length;
@@ -466,9 +466,16 @@ export default class Spaces extends View {
           if (backoff) run.rounds++;
           Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
         };
+        if (moves) run.agreed = null;
         if (!settled) held.add(m);
-        else if (!moves) Object.assign(run, { landed: true, capped: false, unsaved: false });
-        else if (run.landed) {
+        else if (!moves) {
+          Object.assign(run, { landed: true, capped: false, unsaved: false });
+          // An order that held for a BACKOFF is an agreement: a later disagreement with the same
+          // inputs starts with fresh batches and rounds. Not sooner: two screens that disagree
+          // each see their own order land for a moment, and must not reset each other's limits.
+          run.agreed ??= now;
+          if (now - run.agreed >= BACKOFF) Object.assign(run, { batches: 0, retries: 0, rounds: 0 });
+        } else if (run.landed) {
           send("batches", MAX_BATCHES);
           if (!held.has(m)) Object.assign(run, { landed: false, wanted: wanted.join("\n") });
         } else if (run.capped) {
@@ -575,7 +582,7 @@ export default class Spaces extends View {
       text = [
         ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
         ...capped.map(([m, run]) => `${name(m)}: order not saved: another screen disagrees or writes fail.${
-          run.rounds >= MAX_ROUNDS ? " Stopped trying until the file, the spaces or the connection change." : ""}`),
+          run.rounds >= MAX_ROUNDS && run.capped ? " Stopped trying until the file, the spaces or the connection change." : ""}`),
         ...bad.map(([m, f]) => {
         const shown = f.state.problems.slice(0, 12);
         if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);
