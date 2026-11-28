@@ -161,5 +161,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Files derived from Herdr's shipped mods and layouts keep their
-Apache-2.0 notices. Licensing details are still being finalized.
+Apache-2.0, the same as Herdr; see [LICENSE](LICENSE). Files derived from Herdr's shipped mods and
+layouts keep a header naming their upstream source and Herdr version. Herdr has no NOTICE file, so
+there is none to carry over.
