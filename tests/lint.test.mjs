@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// scripts/lint.mjs on a copy of the repository with violations put in: privileged names are
+// counted in the raw text, so every way of hiding a call fails, and so does a comment naming one.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+// Lint a fresh copy with `extra` appended to the named mod file; -> { status, output }.
+function lintWith(file, extra) {
+  const dir = mkdtempSync(join(tmpdir(), "lint-test-"));
+  try {
+    for (const path of ["base", "layouts", "mods", "scripts", ".herdr-version"]) cpSync(join(root, path), join(dir, path), { recursive: true });
+    if (file) appendFileSync(join(dir, "mods/grouped-spaces", file), extra);
+    const r = spawnSync(process.execPath, [join(dir, "scripts/lint.mjs")], { encoding: "utf8" });
+    return { status: r.status, output: r.stdout + r.stderr };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Every added line carries the marker, so only the check under test can fail.
+const M = "// grouped-spaces: test";
+
+test("lint passes on the repository as it is", () => {
+  const r = lintWith(null);
+  assert.equal(r.status, 0, r.output);
+});
+
+const RAW = /privileged names are counted in raw text, comments included; rephrase the comment/;
+const mentions = (name) => new RegExp(`mentions ${name} \\d+ times, the shipped base \\d+ \\(${RAW.source} if it is one\\)`);
+
+// Each must fail. The comment-hiding tricks once got past a lexer that skipped comments.
+const VIOLATIONS = {
+  "a comment naming exec": [`\n${M}: never exec( anything here\n`, mentions("exec")],
+  "an extra call": [`\nexec("sh"); ${M}\n`, mentions("exec")],
+  "an alias": [`\nconst h2 = hc; ${M}\n`, mentions("hc")],
+  "a call after a string holding //": [`\nconst s = "//"; fetch(s); ${M}\n`, mentions("fetch")],
+  "a call after a regex holding /*": [`\nconst r = /[/*]/; writeTextFile(r, ""); ${M} */\n`, mentions("writeTextFile")],
+  "a call inside a template": [`\nconst t = \`// \${exec("sh")} /*\`; ${M}\n`, mentions("exec")],
+  "a call after a nested template": [`\nconst u = \`\${\`//\${1}\`}\`; hc([]); ${M}\n`, mentions("hc")],
+  "a regex after } read as division": [`\nif (1) {} /[/*]/.test(""); exec("sh"); ${M} */\n`, mentions("exec")],
+  "a regex pair after }": [`\n{} /[/*]/.test(""); exec("sh"); /[*/]/.test(""); ${M}\n`, mentions("exec")],
+  "a regex pair after )": [`\nif (1) /[/*]/.test(""), fetch("x"), /[*/]/; ${M}\n`, mentions("fetch")],
+  "a second ambiguous / that opens a string": [`\n{} /[/*]/.test(""), exec("sh"); {} /["]/.test(1); var x = /[*/]/; ${M}\n`, mentions("exec")],
+  "a call in an unterminated comment": [`\n${M}\n/* exec("sh")\n`, mentions("exec")],
+  "an extra groups file read": [`\nreadTextFile("/etc/passwd"); ${M}\n`, /expected 2 readTextFile\( calls .*found 3/],
+};
+for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
+  test(`lint fails on ${name} in main.js`, () => {
+    const r = lintWith("main.js", extra);
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, message);
+  });
+}
+
+test("lint fails on privileged names in grouping.js, in code and in comments", () => {
+  for (const extra of [`\nconst f = "/*"; fetch(f); // */\n`, "\n// never fetch( here\n"]) {
+    const r = lintWith("grouping.js", extra);
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, /grouping\.js: must not use fetch/);
+    assert.match(r.output, RAW);
+  }
+});

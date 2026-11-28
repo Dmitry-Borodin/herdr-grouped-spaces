@@ -22,6 +22,8 @@ const MAX_BATCHES = 3;
 const MAX_RETRIES = 5;
 // Past either limit, one send a minute: a lasting disagreement stays cheap, an outage heals.
 const BACKOFF = 60000;
+// Sends a minute apart before a machine stops sending until its inputs change or it reconnects.
+const MAX_ROUNDS = 5;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
 function find(node, id) {
@@ -329,7 +331,7 @@ export default class Spaces extends View {
     // check in flight stores null in this.git but is not an answer.
     this.gitKnown = new Set();
     this.lastGit = {}; // space -> its git info at the last place that had a real answer
-    this.groupRun = {}; // machineKey -> { inputs, batches, landed, since, waiting } for MAX_BATCHES
+    this.groupRun = {}; // machineKey -> { inputs, batches, retries, rounds, landed, capped, unsaved, ... }
     this.groupDrawn = null; // the rows ordered() draws when they differ from what it persists
     try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
     this.checkGroups(Date.now(), spaces(), cx);
@@ -435,7 +437,9 @@ export default class Spaces extends View {
             .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
         ]);
         const run = this.groupRun[m] ??= { inputs: null, batches: 0, retries: 0, landed: true, since: now };
-        if (run.inputs !== inputs) Object.assign(run, { inputs, batches: 0, retries: 0, landed: true, sentKey: null, sentAt: null, capped: false });
+        if (run.inputs !== inputs) {
+          Object.assign(run, { inputs, batches: 0, retries: 0, rounds: 0, landed: true, sentKey: null, sentAt: null, capped: false, unsaved: false, agreed: null });
+        }
         if (settled) run.since = now;
         run.waiting = settled ? 0 : places.filter((k) => !answered(k)).length;
         const current = [...mine].sort((a, b) => a.i - b.i).map((r) => r.w.id);
@@ -444,23 +448,34 @@ export default class Spaces extends View {
         // A new batch is one after the last one landed (this screen saw its order); until then
         // the shipped batch retries a write that may have been lost. A retry counts only when the
         // shipped batch really sends again: the machine is ready and the order changed, or its
-        // own retry is due (orderingDue). Past MAX_BATCHES or MAX_RETRIES, one send per BACKOFF;
-        // the machine becoming ready again restarts the retries.
+        // own retry is due (orderingDue). Past MAX_BATCHES or MAX_RETRIES, one send per BACKOFF,
+        // and none after MAX_ROUNDS of those; the machine becoming ready again restarts the
+        // retries and the rounds. `capped` steers the sends; `unsaved` keeps the note up from the
+        // first held send until the order lands or the inputs change, also across a backoff send.
         const key = JSON.stringify([current, wanted]);
         const ready = machines().some((x) => machineKey(x.name) === m && x.layout === "ready");
-        if (ready && run.ready === false) run.retries = 0;
+        if (ready && run.ready === false) Object.assign(run, { retries: 0, rounds: 0 });
         run.ready = ready;
         const send = (counter, limit) => {
-          if (run[counter] >= limit && now - (run.sentAt ?? -Infinity) < BACKOFF) {
-            run.capped = true;
+          const backoff = run[counter] >= limit;
+          if (backoff && (run.rounds >= MAX_ROUNDS || now - (run.sentAt ?? -Infinity) < BACKOFF)) {
+            Object.assign(run, { capped: true, unsaved: true });
             return held.add(m);
           }
           run.capped = false;
+          if (backoff) run.rounds++;
           Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
         };
+        if (moves) run.agreed = null;
         if (!settled) held.add(m);
-        else if (!moves) Object.assign(run, { landed: true, capped: false });
-        else if (run.landed) {
+        else if (!moves) {
+          Object.assign(run, { landed: true, capped: false, unsaved: false });
+          // An order that held for a BACKOFF is an agreement: a later disagreement with the same
+          // inputs starts with fresh batches and rounds. Not sooner: two screens that disagree
+          // each see their own order land for a moment, and must not reset each other's limits.
+          run.agreed ??= now;
+          if (now - run.agreed >= BACKOFF) Object.assign(run, { batches: 0, retries: 0, rounds: 0 });
+        } else if (run.landed) {
           send("batches", MAX_BATCHES);
           if (!held.has(m)) Object.assign(run, { landed: false, wanted: wanted.join("\n") });
         } else if (run.capped) {
@@ -561,12 +576,13 @@ export default class Spaces extends View {
     const now = Date.now();
     const usable = (m) => this.groupFiles[m]?.state?.status === "ok";
     const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000 && usable(m));
-    const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.capped && !run.waiting && usable(m));
+    const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.unsaved && !run.waiting && usable(m));
     let text;
     if (bad.length || stuck.length || capped.length) {
       text = [
         ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
-        ...capped.map(([m]) => `${name(m)}: order not saved: another screen disagrees or writes fail.`),
+        ...capped.map(([m, run]) => `${name(m)}: order not saved: another screen disagrees or writes fail.${
+          run.rounds >= MAX_ROUNDS && run.capped ? " Stopped trying until the file, the spaces or the connection change." : ""}`),
         ...bad.map(([m, f]) => {
         const shown = f.state.problems.slice(0, 12);
         if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);

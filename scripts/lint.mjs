@@ -3,8 +3,9 @@
 //   - base/<version>/ files match the checksums in their SOURCE.json;
 //   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
 //   - grouping.js has no imports (it runs unchanged in Node and Herdr);
-//   - least privilege: main.js calls exec(, hc(, fetch( and writeTextFile( exactly as often as
-//     the shipped base, and nothing else in the mod calls them;
+//   - least privilege: main.js mentions exec, hc, fetch and writeTextFile exactly as often as
+//     the shipped base, and nothing else in the mod mentions them. Counted in the raw text,
+//     comments and strings included: no lexer to fool, so a comment naming one is rephrased;
 //   - every hunk that differs from the base carries a "grouped-spaces:" marker.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -50,7 +51,8 @@ if (version) {
 const grouping = read(`${MOD}/grouping.js`);
 if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}/grouping.js`, "must not import anything");
 
-// Least privilege.
+// Least privilege, counted in the raw text.
+const RAW = "privileged names are counted in raw text, comments included; rephrase the comment";
 const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
 // Every mention, not only calls: an alias (const run = exec) would hide a call.
 const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
@@ -59,7 +61,7 @@ if (version && existsSync(join(root, baseMain))) {
   const base = read(baseMain);
   for (const name of PRIVILEGED) {
     const [ours, theirs] = [uses(main, name), uses(base, name)];
-    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs}`);
+    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs} (${RAW} if it is one)`);
   }
   // Every changed hunk is marked.
   let diff = "";
@@ -112,7 +114,7 @@ const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(
 for (const call of READS) if (!main.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
 for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
   const text = read(`${MOD}/${file}`);
-  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name}`);
+  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name} (${RAW} if it is one)`);
   if (/\breadTextFile\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not read files");
 }
 // Only main.js reads files, and only the groups file.

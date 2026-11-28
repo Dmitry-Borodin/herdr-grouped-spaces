@@ -52,9 +52,10 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   answers and nothing is saved, so a `cd` or a new space changes nothing on screen. A space at its
   machine's home (no folder) needs no answer. At most three order batches per machine, plus five
   retries of a batch that did not land (counted only while the machine is connected), then one
-  send a minute, until its file, spaces, folders or git's repo answers change (branch and
-  ahead/behind do not count) or the machine reconnects, so two screens that disagree stop
-  fighting and an outage heals; the `i` note says "order not saved" meanwhile. A space whose git never answers is reported by the `i` note.
+  send a minute for five minutes, then none, until its file, spaces, folders or git's repo
+  answers change (branch and ahead/behind do not count), the machine reconnects or the order holds
+  for a minute, so two screens that disagree stop fighting and an outage heals; from the first held send until the order lands,
+  the `i` note says "order not saved", also while a send a minute goes out. A space whose git never answers is reported by the `i` note.
 
 ## Built from
 
