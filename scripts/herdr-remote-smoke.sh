@@ -50,19 +50,12 @@ RHOME="/home/$RUSER"
 sandbox="$(make_sandbox)"
 tag="herdr-grouped-spaces-e2e-remote:${sandbox##*.}"
 tag="$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')"
-container='' xvfb_pid='' app_pid=''
-sandbox_env "$sandbox"
-unset SSH_AUTH_SOCK WAYLAND_DISPLAY
-# ssh reads ~/.ssh from the account's real home, not $HOME: a wrapper first on PATH points it at
-# the sandbox's own config, so the developer's keys, agent and known_hosts are never used.
-mkdir -p "$sandbox/bin"
-ln -s "$git_bin" "$sandbox/bin/git"
-printf '#!/bin/sh\nexec %q -F %q "$@"\n' "$ssh_bin" "$sandbox/ssh/config" >"$sandbox/bin/ssh"
-chmod +x "$sandbox/bin/ssh"
-PATH="$sandbox/bin:$bin:$(system_path)"
-export PATH
+container='' xvfb_pid='' app_pid='' sandboxed=''
+# Set at once, so a failure anywhere below still removes the sandbox, container and image. The core
+# is stopped only once the sandbox environment is exported: the stop can then only reach the core
+# this run started inside the sandbox, never the developer's own.
 cleanup() {
-  with_timeout 20 "$bin/herdr-core" server stop >/dev/null 2>&1 || true
+  [ -z "$sandboxed" ] || with_timeout 20 "$bin/herdr-core" server stop >/dev/null 2>&1 || true
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
   [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
   if [ -n "$container" ]; then
@@ -74,6 +67,17 @@ cleanup() {
   remove_sandbox "$sandbox"
 }
 trap cleanup EXIT
+sandbox_env "$sandbox"
+sandboxed=1
+unset SSH_AUTH_SOCK WAYLAND_DISPLAY
+# ssh reads ~/.ssh from the account's real home, not $HOME: a wrapper first on PATH points it at
+# the sandbox's own config, so the developer's keys, agent and known_hosts are never used.
+mkdir -p "$sandbox/bin"
+ln -s "$git_bin" "$sandbox/bin/git"
+printf '#!/bin/sh\nexec %q -F %q "$@"\n' "$ssh_bin" "$sandbox/ssh/config" >"$sandbox/bin/ssh"
+chmod +x "$sandbox/bin/ssh"
+PATH="$sandbox/bin:$bin:$(system_path)"
+export PATH
 private_dir "$sandbox/run"
 private_dir "$sandbox/ssh"
 
@@ -98,7 +102,8 @@ AllowUsers dev
 EOF
 cat >"$ctx/Dockerfile" <<EOF
 FROM $BASE_IMAGE
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server git >/dev/null \\
+RUN apt-get -o Acquire::Retries=3 update -qq \\
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends openssh-server git >/dev/null \\
  && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd && rm -f /etc/ssh/ssh_host_*_key* \\
  && useradd --create-home --shell /bin/bash $RUSER && usermod -p "*" $RUSER
 COPY --chmod=600 ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
@@ -113,7 +118,10 @@ EXPOSE 2222
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 EOF
 docker build -q -t "$tag" "$ctx" >/dev/null 2>"$out/docker-build.log" || { cat "$out/docker-build.log" >&2; die 'docker build failed'; }
-container="$(docker run -d --rm --publish 127.0.0.1::2222 "$tag")"
+# Not --rm: the cleanup saves sshd's log before it removes the container. sshd needs only to
+# switch users and chroot its unprivileged child.
+container="$(docker run -d --publish 127.0.0.1::2222 --security-opt no-new-privileges \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT "$tag")"
 port="$(docker port "$container" 2222/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n1)"
 [ -n "$port" ] || die "no published port for the container"
 printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1-2 "$ctx/ssh_host_ed25519_key.pub")" >"$sandbox/ssh/known_hosts"
@@ -232,16 +240,17 @@ order() { with_timeout 20 "$app" ls | jq -r --arg m "$1" '[.spaces[] | select((.
 local_shipped='scratch tool tool-fix'
 remote_shipped='notes website redesign private acme feature-x'
 remote_grouped='acme feature-x private website redesign notes'
+remote_created='notes feature-x redesign website private acme'
 
-# wait_order <machine> <expected> <label>: wait up to 20 s for that order. Any other order that
-# holds for 3 s and a second later is the answer.
+# wait_order <machine> <expected> <label> <order before>: wait up to 20 s for the expected order.
+# Any other order, except the one before, that holds for 3 s and a second later is the answer.
 wait_order() {
   local got='' last='' since=$SECONDS deadline=$((SECONDS + 20))
   while :; do
     got="$(order "$1")"
     [ "$got" = "$last" ] || { last="$got" since=$SECONDS; }
     if [ "$got" = "$2" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
-    [ $((SECONDS - since)) -lt 3 ] || { sleep 1; got="$(order "$1")"; break; }
+    if [ "$got" != "$4" ] && [ $((SECONDS - since)) -ge 3 ]; then sleep 1; got="$(order "$1")"; break; fi
     sleep 0.5
   done
   printf '%s (%s): %s\n' "${1:-This computer}" "$3" "$got"
@@ -270,15 +279,13 @@ shot() { with_timeout 20 "$app" shot "$out/shot-$1.png" >/dev/null || fail "no s
 # Group dot colors nothing else in the window uses: finding them proves headers are drawn.
 acme_color='#3b6fd8' website_color='#2f9e6e'
 header_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" count "$out/shot-$1.png" 0 70 268 330 "$acme_color" "$website_color"; }
-# The note beside the header's +: pixels that differ from the same box without it.
-note_box='190 0 60 70'
-# shellcheck disable=SC2086 # the box is four numbers
-note_diff() { "$node" "$ROOT/scripts/png-tool.mjs" diff "$out/shot-$1.png" "$out/shot-$2.png" $note_box; }
+# The note just left of the header's +: pixels in its box other than the background.
+note_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" ink "$out/shot-$1.png" 205 50 30 22; }
 
 group '1. No groups file on either machine'
 show flat
-wait_order "$MACHINE" "$remote_shipped" 'no file'
-wait_order '' "$local_shipped" 'no file'
+wait_order "$MACHINE" "$remote_shipped" 'no file' "$remote_created"
+wait_order '' "$local_shipped" 'no file' 'tool-fix scratch tool'
 shot flat
 endgroup
 
@@ -286,12 +293,15 @@ group '2. Groups file in the remote home'
 ids="$(with_timeout 20 "$app" ls | jq -c --arg m "$MACHINE" '[.spaces[] | select(.machine == $m) | {(.name): .id}] | add')"
 printf 'Remote ids: %s\n' "$ids"
 # acme by folders and main; website by ids, one with and one without the "<machine>/" prefix.
-jq -n --argjson ids "$ids" --arg home "$RHOME" --arg m "$MACHINE/" --arg acme "$acme_color" --arg website "$website_color" '{
+# bait holds this computer's tool checkout: if the remote file reached this computer's spaces,
+# they would turn into "tool tool-fix scratch".
+jq -n --argjson ids "$ids" --arg home "$RHOME" --arg m "$MACHINE/" --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
   schema: 1, generator: "herdr-remote-smoke",
   groups: [
     {id: "acme", title: "Acme", color: $acme, main: "\($home)/work/acme/src", folders: ["\($home)/work/acme"]},
     {id: "website", title: "Website", color: $website,
-     spaces: [($ids.website | ltrimstr($m)), ($m + ($ids.redesign | ltrimstr($m)))]}
+     spaces: [($ids.website | ltrimstr($m)), ($m + ($ids.redesign | ltrimstr($m)))]},
+    {id: "bait", title: "Bait", folders: ["\($work)/tool"]}
   ]}' >"$out/groups.json"
 remote <<EOF
 cat >.config/herdr-grouped-spaces/groups.json.tmp <<'JSON'
@@ -301,8 +311,8 @@ mv .config/herdr-grouped-spaces/groups.json.tmp .config/herdr-grouped-spaces/gro
 EOF
 [ ! -e "$HOME/.config/herdr-grouped-spaces/groups.json" ] || die 'this computer has a groups file'
 show grouped
-wait_order "$MACHINE" "$remote_grouped" 'remote file'
-wait_order '' "$local_shipped" 'no file'
+wait_order "$MACHINE" "$remote_grouped" 'remote file' "$remote_shipped"
+wait_order '' "$local_shipped" 'remote file only' "$local_shipped"
 shot grouped
 endgroup
 
@@ -314,8 +324,8 @@ EOF
 show invalid
 # The flat order of the order the groups saved: the shipped sidebar keeps it (worktrees already
 # sit under their checkouts), so the fallback is told by the headers and the note below.
-wait_order "$MACHINE" "$remote_grouped" 'invalid file'
-wait_order '' "$local_shipped" 'no file'
+wait_order "$MACHINE" "$remote_grouped" 'invalid file' "$remote_grouped"
+wait_order '' "$local_shipped" 'remote file only' "$local_shipped"
 shot invalid
 endgroup
 
@@ -328,11 +338,15 @@ for label in flat invalid; do
     fail "$label: group colors are drawn without a usable file: $(header_pixels "$label")" mods/grouped-spaces/main.js
 done
 # Without a usable file anywhere (1) and with an invalid one (3) the note shows; with the remote
-# file usable (2) a missing local file is not worth one.
-for label in flat invalid; do
-  n="$(note_diff "$label" grouped)"
-  printf 'Note pixels (%s vs grouped): %s\n' "$label" "$n"
-  [ "$n" -ge 20 ] || fail "$label: no note beside the header's + (differs from grouped by $n pixels)" mods/grouped-spaces/main.js
+# file usable (2) a missing local file is not worth one. A drawn "i" in a circle is about 70 pixels.
+for label in flat grouped invalid; do
+  n="$(note_pixels "$label")"
+  printf 'Note pixels (%s): %s\n' "$label" "$n"
+  if [ "$label" = grouped ]; then
+    [ "$n" -eq 0 ] || fail "grouped: a note beside the header's + ($n pixels), but the remote file is usable" mods/grouped-spaces/main.js
+  else
+    [ "$n" -ge 20 ] || fail "$label: no note beside the header's + ($n pixels)" mods/grouped-spaces/main.js
+  fi
 done
 endgroup
 
