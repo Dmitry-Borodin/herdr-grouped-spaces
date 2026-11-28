@@ -176,7 +176,8 @@ The mod follows Herdr releases:
   [RECIPE.md](RECIPE.md) describes the result for a rebuild from scratch.
 - CI loads the mod in the pinned Herdr release on every pull request, and weekly in the latest
   release: `herdr-app check`, then a real window that must group throwaway checkouts as expected,
-  so upstream changes show up as a failed run rather than a broken sidebar.
+  on this computer and on a remote machine (a container reached over ssh with its own groups
+  file), so upstream changes show up as a failed run rather than a broken sidebar.
 - A weekly run (not part of pull requests) repeats the tests and `herdr-app check` with the pinned
   release on macOS (Apple silicon) and Windows, and opens the window where the runner allows it.
 

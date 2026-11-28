@@ -5,8 +5,11 @@
 //
 //   node scripts/png-tool.mjs crop IN.png OUT.png X Y WIDTH HEIGHT
 //   node scripts/png-tool.mjs count IN.png X Y WIDTH HEIGHT '#rrggbb' ...   prints {"#rrggbb": n}
+//   node scripts/png-tool.mjs ink IN.png X Y WIDTH HEIGHT   prints how many pixels differ from the
+//                                                          box's most common color (its background)
 import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync, inflateSync, crc32 } from "node:zlib";
+import { pathToFileURL } from "node:url";
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -85,14 +88,28 @@ export function count(image, colors) {
   return out;
 }
 
-const [command, ...args] = process.argv.slice(2);
-const box = (list) => list.map(Number);
-if (command === "crop" && args.length === 6) {
-  writeFileSync(args[1], encode(crop(decode(readFileSync(args[0])), ...box(args.slice(2)))));
-} else if (command === "count" && args.length >= 6 && args.slice(5).every((c) => /^#[0-9a-fA-F]{6}$/.test(c))) {
-  const colors = args.slice(5).map((c) => c.toLowerCase());
-  console.log(JSON.stringify(count(crop(decode(readFileSync(args[0])), ...box(args.slice(1, 5))), colors)));
-} else {
-  console.error("usage: png-tool.mjs crop IN OUT X Y W H | count IN X Y W H #rrggbb...");
-  process.exit(2);
+export function ink(image) {
+  const seen = new Map();
+  for (let p = 0; p < image.pixels.length; p += 4) {
+    const key = image.pixels.readUInt32BE(p) >>> 8;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return image.width * image.height - Math.max(0, ...seen.values());
+}
+
+// Run as a script only, so tests can import the functions above.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command, ...args] = process.argv.slice(2);
+  const box = (list) => list.map(Number);
+  if (command === "crop" && args.length === 6) {
+    writeFileSync(args[1], encode(crop(decode(readFileSync(args[0])), ...box(args.slice(2)))));
+  } else if (command === "count" && args.length >= 6 && args.slice(5).every((c) => /^#[0-9a-fA-F]{6}$/.test(c))) {
+    const colors = args.slice(5).map((c) => c.toLowerCase());
+    console.log(JSON.stringify(count(crop(decode(readFileSync(args[0])), ...box(args.slice(1, 5))), colors)));
+  } else if (command === "ink" && args.length === 5) {
+    console.log(ink(crop(decode(readFileSync(args[0])), ...box(args.slice(1)))));
+  } else {
+    console.error("usage: png-tool.mjs crop IN OUT X Y W H | count IN X Y W H #rrggbb... | ink IN X Y W H");
+    process.exit(2);
+  }
 }

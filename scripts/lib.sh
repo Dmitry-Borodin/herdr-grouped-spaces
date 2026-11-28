@@ -55,6 +55,10 @@ system_path() {
 # sandbox_env <dir>: point HOME, Herdr's home and every per-user folder Herdr may use into dir, so
 # nothing touches the developer's own setup. On Windows also the profile and AppData folders.
 sandbox_env() {
+  # herdr-core's own variables (HC_SOCKET, HC_SESSION, HC_SSH, ...) would point at another core
+  # or change how it reaches machines.
+  local name
+  for name in $(compgen -e); do case "$name" in HC_*) unset "$name" ;; esac; done
   export HOME="$1" HERDR_APP_HOME="$1/herdr-app" XDG_RUNTIME_DIR="$1/run"
   export XDG_CONFIG_HOME="$1/.config" XDG_DATA_HOME="$1/.local/share"
   export XDG_STATE_HOME="$1/.local/state" XDG_CACHE_HOME="$1/.cache"
