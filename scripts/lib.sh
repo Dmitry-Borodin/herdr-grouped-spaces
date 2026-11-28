@@ -68,13 +68,27 @@ sandbox_env() {
 # private_dir <dir>: create it readable only by this user. NTFS under Git Bash has no such mode.
 private_dir() { if command -v cygpath >/dev/null; then mkdir -p -- "$1"; else mkdir -m 700 -- "$1"; fi; }
 
+# sandbox_cores <dir>: PIDs of herdr-core processes whose HOME is dir (Linux /proc), else of every
+# herdr-core process where that cannot be told; nothing where pgrep is missing (Git Bash).
+sandbox_cores() {
+  local pid pids=()
+  for pid in $(pgrep -x herdr-core 2>/dev/null; pgrep -x hc 2>/dev/null); do
+    if [ -r "/proc/$pid/environ" ]; then
+      tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qxF "HOME=$1" || continue
+    fi
+    pids+=("$pid")
+  done
+  [ ${#pids[@]} -eq 0 ] || printf '%s\n' "${pids[*]}"
+}
+
 # remove_sandbox <dir>: remove it once the core it ran has let go: `herdr-core server stop` can
-# return while the server still writes its state there. Warns instead of failing after 15 s.
+# return while the server still writes its state there. Warns instead of failing after 15 s, with
+# the PIDs of the cores still running.
 remove_sandbox() {
   local deadline=$((SECONDS + 15))
   until rm -rf -- "$1" 2>/dev/null; do
     if [ "$SECONDS" -ge "$deadline" ]; then
-      annotate warning '' "could not remove the sandbox $1: $(rm -rf -- "$1" 2>&1 | head -n 3)"
+      annotate warning '' "could not remove the sandbox $1 (herdr-core PID: $(sandbox_cores "$1" || true)): $(rm -rf -- "$1" 2>&1 | head -n 3)"
       return 0
     fi
     sleep 0.5

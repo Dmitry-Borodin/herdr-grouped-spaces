@@ -10,7 +10,7 @@
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
 # the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
 # headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
-# On Windows only the flat part runs: the groups file holds POSIX paths (docs/groups-file.md).
+# On Windows the groups file lists space ids: its folders are POSIX paths (docs/groups-file.md).
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -39,9 +39,21 @@ sandbox="$(make_sandbox)"
 xvfb_pid='' app_pid=''
 sandbox_env "$sandbox"
 # Only the binaries under test, git (which the shipped sidebar runs) and system tools: the app
-# must not fall back to another installed herdr-core.
+# must not fall back to another installed herdr-core. git comes as a link in the sandbox, not with
+# its whole folder (on macOS often /opt/homebrew/bin). On Windows git.exe needs the DLLs beside
+# it and Git Bash's ln copies rather than links, so there its folder is added.
 PATH="$bin:$(system_path)"
-case ":$PATH:" in *":${git_bin%/*}:"*) ;; *) PATH="$PATH:${git_bin%/*}" ;; esac
+case ":$PATH:" in
+  *":${git_bin%/*}:"*) ;;
+  *)
+    if [ "$os" = Windows ]; then
+      PATH="$PATH:${git_bin%/*}"
+    else
+      mkdir "$sandbox/bin" && ln -s "$git_bin" "$sandbox/bin/git"
+      PATH="$PATH:$sandbox/bin"
+    fi
+    ;;
+esac
 export PATH
 unset WAYLAND_DISPLAY
 # Set only after the sandbox environment is exported, so the stop below can only reach the core
@@ -65,8 +77,11 @@ for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
 for file in "${layouts[@]}"; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
 # A neutral shell prompt for the screenshots and preview.png: no user or host name of the machine
 # that runs this. Bash reads ~/.bashrc after the system file, and ~/.bash_profile as a login shell.
-for rc in .bashrc .bash_profile; do printf '%s\n' "PS1='\\w \\\$ '" >"$HOME/$rc"; done
-export SHELL=/bin/bash
+# Not on Windows, where terminals run PowerShell and /bin/bash is no Windows path.
+if [ "$os" != Windows ]; then
+  for rc in .bashrc .bash_profile; do printf '%s\n' "PS1='\\w \\\$ '" >"$HOME/$rc"; done
+  export SHELL=/bin/bash
+fi
 # The first-run welcome would cover the window in every screenshot; mark it as skipped.
 printf '{"frame.welcomed":"skipped"}\n' >"$HERDR_APP_HOME/shared.json"
 if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
@@ -198,17 +213,29 @@ if [ -d "$grouped_mod" ]; then
   fi
   endgroup
 fi
-if [ -d "$grouped_mod" ] && [ "$os" = Windows ]; then
-  annotate notice '' 'Windows: the groups file names POSIX paths, so only the flat sidebar is checked here.'
-elif [ -d "$grouped_mod" ]; then
+if [ -d "$grouped_mod" ]; then
   group 'Grouped Spaces with a groups file'
   mkdir -p "$HOME/.config/herdr-grouped-spaces"
-  jq -n --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
-    schema: 1, generator: "herdr-smoke",
-    groups: [
-      {id: "acme", title: "Acme", color: $acme, main: "\($work)/acme/src", folders: ["\($work)/acme"]},
-      {id: "website", title: "Website", color: $website, folders: ["\($work)/website", "\($work)/website-redesign"]}
-    ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
+  if [ "$os" = Windows ]; then
+    # Folders are POSIX paths in the groups file and cannot match C:\ folders: list space ids.
+    # Without a main checkout, the group keeps the previous order of its repos (private first).
+    ids="$(with_timeout 20 "$app" ls | jq -c '[.spaces[] | {(.name): .id}] | add')"
+    jq -n --argjson ids "$ids" --arg acme "$acme_color" --arg website "$website_color" '{
+      schema: 1, generator: "herdr-smoke",
+      groups: [
+        {id: "acme", title: "Acme", color: $acme, spaces: [$ids.acme, $ids["feature-x"], $ids.private]},
+        {id: "website", title: "Website", color: $website, spaces: [$ids.website, $ids.redesign]}
+      ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
+    expected='private acme feature-x website redesign notes'
+  else
+    jq -n --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
+      schema: 1, generator: "herdr-smoke",
+      groups: [
+        {id: "acme", title: "Acme", color: $acme, main: "\($work)/acme/src", folders: ["\($work)/acme"]},
+        {id: "website", title: "Website", color: $website, folders: ["\($work)/website", "\($work)/website-redesign"]}
+      ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
+    expected='acme feature-x private website redesign notes'
+  fi
   cp -- "$HOME/.config/herdr-grouped-spaces/groups.json" "$out/groups.json"
   # A layout switch starts its mods fresh, so the file is read at once.
   do_cmd layout.switch '{"name":"main"}' >/dev/null
@@ -218,7 +245,6 @@ elif [ -d "$grouped_mod" ]; then
   # The first read and the git checks of six local repos take well under a second, but a loaded
   # runner can be slow: wait up to 15 s after the layout showed. A wrong order fails fast: any
   # order other than the flat one that holds for 3 s, and still a second later, is the mod's answer.
-  expected='acme feature-x private website redesign notes'
   grouped='' last='' since=$SECONDS deadline=$((SECONDS + 15))
   while :; do
     grouped="$(space_order)"

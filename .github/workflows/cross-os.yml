@@ -25,8 +25,8 @@ jobs:
       matrix:
         include:
           # Herdr ships macOS builds for Apple silicon only, so there is no Intel (macos-13) job.
-          - { name: macOS (Apple silicon), runner: macos-latest, smoke: true }
-          - { name: Windows (x86_64), runner: windows-latest, smoke: true }
+          - { name: macOS (Apple silicon), runner: macos-latest }
+          - { name: Windows (x86_64), runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     defaults:
@@ -53,10 +53,9 @@ jobs:
       - name: herdr-app check each mod
         run: scripts/herdr-check.sh "$HERDR_BIN/herdr-app"
       - name: Open the Herdr window with each layout
-        if: matrix.smoke
         run: scripts/herdr-smoke.sh "$HERDR_BIN" .build/herdr-smoke
       - name: Upload screenshots and logs
-        if: always() && matrix.smoke
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cross-os-${{ matrix.runner }}-${{ github.run_attempt }}

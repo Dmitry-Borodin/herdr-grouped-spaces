@@ -55,9 +55,12 @@ printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "
 # Pin the release CI tests with: the app line from the upstream manifest, for linux-x86_64 and every
 # other target the old line pinned (<target>=<sha256>); core stays unless the new app needs a newer one.
 manifest="$(fetch "https://releases.herdr.dev/app/$new/manifest.json")"
-line="app $new $(jq -er '.targets["linux-x86_64"].sha256' <<<"$manifest")"
+sha="$(jq -er '.targets["linux-x86_64"].sha256' <<<"$manifest")"
+[[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "app $new linux-x86_64: unexpected SHA-256 '$sha'"
+line="app $new $sha"
 while read -r target; do
   if sha="$(jq -er --arg t "$target" '.targets[$t].sha256' <<<"$manifest")"; then
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "app $new $target: unexpected SHA-256 '$sha'"
     line="$line $target=$sha"
   else
     annotate warning .herdr-version "app $new has no $target build; its pin is dropped"

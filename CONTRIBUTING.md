@@ -34,11 +34,12 @@ scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each la
 
 `herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
 `mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
-desktop. It checks that the mods and layouts load without errors, opens spaces on
-throwaway Git checkouts, shows `main-grouped` without and with a groups file, and checks the grouped
-order (on Windows only the flat one: the groups file holds POSIX paths). Its screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that
-`preview.png` to the repository root when the sidebar's look changes. Both Herdr scripts use a throwaway
-home, so they never touch your own Herdr setup.
+desktop. It checks that the mods and layouts load without errors, opens spaces on throwaway Git
+checkouts, shows `main-grouped` without and with a groups file, and checks the grouped order (on
+Windows with a file that lists space ids, since its folders are POSIX paths). Its screenshots, logs
+and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that `preview.png` to the
+repository root when the sidebar's look changes. Both Herdr scripts use a throwaway home, so they
+never touch your own Herdr setup.
 
 ## Herdr versions
 
