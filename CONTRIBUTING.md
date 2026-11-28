@@ -4,7 +4,8 @@
 
 - `mods/<name>/`: one Herdr mod per folder, with `mod.json` and `main.js`.
 - `layouts/<name>.json`: layouts that use the mods.
-- Tests: `*.test.js` / `*.test.mjs` files (or files under `test/`) for the Node.js built-in runner.
+- Tests: scripts under `tests/` (fixtures in `tests/**/fixtures/` are skipped) and `*.test.js` /
+  `*.test.mjs` files anywhere, run with the Node.js built-in runner.
 - `.herdr-version`: the Herdr release the mods are tested against.
 - `base/<version>/`: pristine copies of Herdr's shipped `spaces` mod and `main` layout. Never edit
   them; `scripts/rebase-herdr.sh <version>` adds a new one and merges its changes into the mod.
@@ -22,19 +23,19 @@ installed system-wide and nothing needs root.
 ```sh
 scripts/run-tests.sh                 # node --test
 node scripts/lint.mjs                # pristine base, generated layout, least privilege, markers
-scripts/lint-workflows.sh            # actionlint, zizmor and ShellCheck
+scripts/lint-workflows.sh            # actionlint, zizmor (offline unless GH_TOKEN is set), ShellCheck
 scripts/scan-secrets.sh              # gitleaks over history and working tree
 
 bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
 PATH="$bin:$PATH" scripts/herdr-check.sh          # herdr-app check on each mod
-scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout shown
+scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
 ```
 
 `herdr-smoke.sh` needs `Xvfb`, a Vulkan driver (Mesa `mesa-vulkan-drivers` provides a software
-one), `git` and Node.js. It opens spaces on throwaway Git checkouts, shows `main-grouped` without
-and with a groups file, and checks the grouped order. Its screenshots, logs and a `preview.png`
-candidate land in `.build/herdr-smoke/`; copy that `preview.png` to the repository root when the
-sidebar's look changes. Both Herdr scripts use a throwaway
+one), `git` and Node.js. It checks that the mods and layouts load without errors, opens spaces on
+throwaway Git checkouts, shows `main-grouped` without and with a groups file, and checks the grouped
+order. Its screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that
+`preview.png` to the repository root when the sidebar's look changes. Both Herdr scripts use a throwaway
 home, so they never touch your own Herdr setup.
 
 ## Herdr versions

@@ -7,8 +7,8 @@
 # Grouped Spaces: before the layouts are shown, spaces open on real Git checkouts in the sandbox
 # (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
-# the sidebar must be grouped (checked through the persisted space order) and preview.png is cut
-# from that window.
+# the sidebar must be grouped (checked through the persisted space order and a screenshot that
+# differs from the flat one) and preview.png is cut from that window.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -22,6 +22,7 @@ app="$bin/herdr-app"
 if [ ! -x "$app" ] || [ ! -x "$bin/herdr-core" ]; then die "herdr-app and herdr-core expected in $bin"; fi
 command -v Xvfb >/dev/null || die 'requires Xvfb'
 command -v jq >/dev/null || die 'requires jq'
+command -v timeout >/dev/null || die 'requires timeout'
 command -v git >/dev/null || die 'requires git'
 command -v node >/dev/null || die 'requires node'
 mkdir -p "$out"
@@ -29,9 +30,15 @@ out="$(cd "$out" && pwd)"
 
 sandbox="$(mktemp -d)"
 xvfb_pid='' app_pid=''
+export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
+export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
+export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
+export PATH="$bin:$PATH"
+unset WAYLAND_DISPLAY
+# Set only after the sandbox environment is exported, so the stop below can only reach the core
+# this run started inside the sandbox, never the developer's own.
 cleanup() {
-  # Stop the core this run started (it lives in the sandbox runtime dir), then the window.
-  "$bin/herdr-core" server stop >/dev/null 2>&1 || true
+  timeout 20 "$bin/herdr-core" server stop >/dev/null 2>&1 || true
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
   [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -39,11 +46,6 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -m 700 "$sandbox/run"
-export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
-export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
-export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
-export PATH="$bin:$PATH"
-unset WAYLAND_DISPLAY
 
 # Personal mods and layouts go in before the first start, as a person would install them.
 shopt -s nullglob
@@ -51,7 +53,7 @@ mkdir -p "$HERDR_APP_HOME/mods" "$HERDR_APP_HOME/layouts"
 mods=("$ROOT"/mods/*/)
 layouts=("$ROOT"/layouts/*.json)
 for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
-for file in "$ROOT"/layouts/*; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
+for file in "${layouts[@]}"; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
 # The first-run welcome would cover the window in every screenshot; mark it as skipped.
 printf '{"frame.welcomed":"skipped"}\n' >"$HERDR_APP_HOME/shared.json"
 if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
@@ -68,7 +70,8 @@ export DISPLAY
 "$app" >"$out/herdr-app.log" 2>&1 &
 app_pid=$!
 
-status_json() { "$app" status 2>>"$out/status.log"; }
+# Every call to the running window is bounded, so a hung app or core fails fast.
+status_json() { timeout 20 "$app" status 2>>"$out/status.log"; }
 
 for _ in $(seq 60); do
   status_json >"$sandbox/status.json" && break
@@ -91,40 +94,44 @@ verify() {
   done
   sleep 3 # async mod work (timers, first data) reports errors shortly after the first frame
   status_json >"$sandbox/status.json" || true
+  shown="$(jq -r '.layout // empty' "$sandbox/status.json" 2>/dev/null || true)"
   cp -- "$sandbox/status.json" "$out/status-$label.json"
   cat "$sandbox/status.json"
-  "$app" shot "$out/shot-$label.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
+  timeout 20 "$app" shot "$out/shot-$label.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
   endgroup
   if [ "$shown" != "$name" ]; then
     annotate error "layouts/$name.json" "Herdr did not show layout $name (shows '${shown:-nothing}')"
     failures=$((failures + 1))
-  elif ! jq -e '(.errors // []) | length == 0' "$sandbox/status.json" >/dev/null; then
+  elif ! jq -e '.errors | type == "array"' "$sandbox/status.json" >/dev/null 2>&1; then
+    annotate error "layouts/$name.json" "Herdr status for layout $name has no errors list; cannot confirm it loaded cleanly"
+    failures=$((failures + 1))
+  elif ! jq -e '.errors | length == 0' "$sandbox/status.json" >/dev/null; then
     annotate error "layouts/$name.json" "Herdr reports errors with layout $name: $(jq -c '.errors' "$sandbox/status.json")"
     failures=$((failures + 1))
   fi
 }
 
 # do_cmd <command> <json args>: run a window command, print its answer.
-do_cmd() { "$app" 'do' "$1" "$2"; }
+do_cmd() { timeout 20 "$app" 'do' "$1" "$2"; }
 
 # Real checkouts for Grouped Spaces: what the shipped sidebar nests and what the groups file names.
 work="$sandbox/work"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=smoke@example.invalid
 export GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=smoke@example.invalid
 make_repo() { mkdir -p "$1" && git -C "$1" init -q -b main && git -C "$1" commit -q --allow-empty -m init; }
-make_repo "$work/acme/src"
-make_repo "$work/acme/src/private" # a nested repo inside the main checkout
-git -C "$work/acme/src" worktree add -q -b feature-x "$HOME/.herdr/worktrees/src/feature-x"
-make_repo "$work/website"
-git -C "$work/website" worktree add -q -b redesign "$work/website-redesign"
-mkdir -p "$work/notes"
-
-# Created out of order, so both the shipped nesting and the groups have something to do.
-new_space() { # <name> <folder>
-  do_cmd space.new "$(jq -cn --arg name "$1" --arg folder "$2" '{name: $name, folder: $folder, focus: false}')" |
-    jq -r '.space'
-}
-if [ -d "$ROOT/mods/grouped-spaces" ]; then
+grouped_mod="$ROOT/mods/grouped-spaces"
+if [ -d "$grouped_mod" ]; then
+  make_repo "$work/acme/src"
+  make_repo "$work/acme/src/private" # a nested repo inside the main checkout
+  git -C "$work/acme/src" worktree add -q -b feature-x "$HOME/.herdr/worktrees/src/feature-x"
+  make_repo "$work/website"
+  git -C "$work/website" worktree add -q -b redesign "$work/website-redesign"
+  mkdir -p "$work/notes"
+  # Created out of order, so both the shipped nesting and the groups have something to do.
+  new_space() { # <name> <folder>
+    do_cmd space.new "$(jq -cn --arg name "$1" --arg folder "$2" '{name: $name, folder: $folder, focus: false}')" |
+      jq -r '.space'
+  }
   new_space notes "$work/notes" >/dev/null
   new_space feature-x "$HOME/.herdr/worktrees/src/feature-x" >/dev/null
   new_space redesign "$work/website-redesign" >/dev/null
@@ -138,7 +145,7 @@ fi
 verify main
 for file in "${layouts[@]}"; do
   name="$(basename -- "$file" .json)"
-  result="$("$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
+  result="$(timeout 20 "$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
     annotate error "layouts/$name.json" "layout.switch $name failed: $result"
     failures=$((failures + 1))
     continue
@@ -146,9 +153,9 @@ for file in "${layouts[@]}"; do
   verify "$name"
 done
 
-space_order() { "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
+space_order() { timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
 
-if [ -d "$ROOT/mods/grouped-spaces" ]; then
+if [ -d "$grouped_mod" ]; then
   group 'Grouped Spaces with a groups file'
   flat="$(space_order)"
   printf 'Order without a groups file: %s\n' "$flat"
@@ -169,12 +176,19 @@ if [ -d "$ROOT/mods/grouped-spaces" ]; then
   expected='acme feature-x private website redesign notes'
   grouped=''
   for _ in $(seq 10); do grouped="$(space_order)"; [ "$grouped" = "$expected" ] && break; sleep 1; done
-  if [ "$grouped" != "$expected" ]; then
+  if [ "$flat" = "$expected" ]; then
+    annotate error "$grouped_mod/main.js" "the flat order already equals the grouped one ('$flat'); the fixture proves nothing"
+    failures=$((failures + 1))
+  elif [ "$grouped" != "$expected" ]; then
     annotate error mods/grouped-spaces/main.js "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
     failures=$((failures + 1))
   else
     printf 'Grouped order: %s\n' "$grouped"
-    "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
+    timeout 20 "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
+    if cmp -s "$out/shot-main-grouped.png" "$out/shot-main-grouped-groups.png"; then
+      annotate error mods/grouped-spaces/main.js 'the grouped screenshot is identical to the flat one'
+      failures=$((failures + 1))
+    fi
     # The gallery picture: the sidebar and the start of the terminal, from the real window.
     node "$ROOT/scripts/png-crop.mjs" "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
   fi
@@ -185,18 +199,16 @@ for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do
   failures=$((failures + 1))
 done
 
-# Errors thrown later from mod timers and async work reach only the log, not status.
+# Errors thrown later from mod timers and async work reach only the log, not status. Any ERROR
+# line fails the run unless it is listed here as known harmless on a virtual display.
+log_allowlist='Found no xinput mouse pointers'
 sed 's/\x1b\[[0-9;]*m//g' "$out/herdr-app.log" >"$sandbox/app.log"
-mod_errors="$(grep -E ' ERROR +(gpui_shell::engine::quickjs|herdr_app::mods)' "$sandbox/app.log" | sort -u -k3 | head -n 20 || true)"
-if [ -n "$mod_errors" ]; then
-  annotate error '' "Mod script errors in the Herdr log: $(printf '%s' "$mod_errors" | tr '\n' ' ')"
+log_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vF "$log_allowlist" | sort -u -k3 | head -n 20 || true)"
+if [ -n "$log_errors" ]; then
+  annotate error '' "Errors in the Herdr log: $(printf '%s' "$log_errors" | tr '\n' ' ')"
   failures=$((failures + 1))
-fi
-other_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vE 'gpui_shell::engine::quickjs|herdr_app::mods|Found no xinput mouse pointers' | head -n 20 || true)"
-if [ -n "$other_errors" ]; then
-  annotate warning '' "Other errors in the Herdr log: $(printf '%s' "$other_errors" | tr '\n' ' ')"
 fi
 
 [ "$failures" -eq 0 ] || die "$failures problem(s) found; screenshots and logs in $out"
-printf 'Herdr window smoke test passed (%d layout(s), %d mod(s)); screenshots in %s\n' \
+printf 'Herdr window loaded without errors (%d layout(s), %d mod(s)); screenshots in %s\n' \
   "${#layouts[@]}" "${#mods[@]}" "$out"

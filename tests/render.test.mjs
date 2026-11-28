@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The sidebar view, with Herdr's modules replaced by recording stubs (tests/stubs), as Herdr's
+// The sidebar view, with Herdr's modules replaced by recording stubs (tests/fixtures/stubs), as Herdr's
 // own scripts/spaces.test.ts does. The differential tests run the pristine shipped mod from
 // base/ next to ours: without a usable groups file both must draw and do the same.
 import { test } from "node:test";
@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { pinnedVersion } from "../scripts/make-layout.mjs";
 
-register("./stubs/hooks.mjs", import.meta.url);
-const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./stubs/env.mjs");
+register("./fixtures/stubs/hooks.mjs", import.meta.url);
+const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./fixtures/stubs/env.mjs");
 const { default: Base } = await import(`../base/${pinnedVersion()}/spaces/main.js`);
 const { default: Grouped } = await import("../mods/grouped-spaces/main.js");
 const { FILE } = await import("../mods/grouped-spaces/grouping.js");

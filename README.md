@@ -174,8 +174,9 @@ The mod follows Herdr releases:
 - `scripts/rebase-herdr.sh <version>` fetches a new release's files into `base/<version>/`, 3-way
   merges the shipped changes into the mod, regenerates the layout and bumps the pins.
   [RECIPE.md](RECIPE.md) describes the result for a rebuild from scratch.
-- Weekly CI checks the mod against the latest Herdr release, so upstream changes show up as a
-  failed run rather than a broken sidebar.
+- CI loads the mod in the pinned Herdr release on every pull request, and weekly in the latest
+  release: `herdr-app check`, then a real window that must group throwaway checkouts as expected,
+  so upstream changes show up as a failed run rather than a broken sidebar.
 
 ### Provenance
 

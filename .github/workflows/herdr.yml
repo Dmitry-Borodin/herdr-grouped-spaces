@@ -1,10 +1,10 @@
 name: Herdr
 
-# Runs this repository's mods and layouts on a real Herdr Desktop release: `herdr-app check` on each
+# Loads this repository's mods and layouts in a real Herdr Desktop release: `herdr-app check` on each
 # mod folder, then the real window on a virtual X display (Xvfb with Mesa's software Vulkan driver)
-# with each repository layout shown, the Grouped Spaces sidebar flat and with a groups file.
-# Screenshots and the preview.png candidate are kept as an artifact. Called by CI (pinned release)
-# and Herdr latest (weekly).
+# with each repository layout shown, failing on any reported or logged error, and the Grouped
+# Spaces sidebar shown flat and with a groups file. Screenshots and the preview.png candidate are
+# kept as an artifact. Called by CI (pinned release) and Herdr latest (weekly).
 on:
   workflow_call:
     inputs:
@@ -32,17 +32,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: lts/*
-      - name: Resolve Herdr release
-        id: release
-        run: |
-          scripts/herdr-install.sh resolve "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
-      # Only the release archives are cached; herdr-install.sh verifies their SHA-256 on every run
-      # and downloads again on a mismatch, so a cache entry cannot change what is tested.
-      - name: Cache Herdr downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning] # v6.1.0
-        with:
-          path: .build/herdr/downloads
-          key: herdr-linux-x86_64-app-${{ steps.release.outputs.app_version }}-core-${{ steps.release.outputs.core_version }}
       - name: Install Herdr
         run: |
           bin="$(scripts/herdr-install.sh install "$CHANNEL" "$HERDR_DIR")"
@@ -63,7 +52,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-${{ inputs.channel }}-${{ steps.release.outputs.app_version }}-${{ github.run_attempt }}
+          name: herdr-${{ inputs.channel }}-${{ github.run_attempt }}
           path: .build/herdr-smoke/
           retention-days: 7
           if-no-files-found: ignore

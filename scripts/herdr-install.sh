@@ -4,12 +4,12 @@
 # system-wide and no root is needed.
 #
 #   herdr-install.sh resolve pinned|latest        print the release as key=value lines
-#   herdr-install.sh install pinned|latest DIR    download (cached in DIR/downloads), verify,
+#   herdr-install.sh install pinned|latest DIR    download (reused from DIR/downloads), verify,
 #                                                 unpack; print the directory holding both binaries
 #   herdr-install.sh pin                          print .herdr-version lines for the latest release
 #
-# "pinned" reads .herdr-version and also requires the upstream manifest to still list the pinned
-# SHA-256, so a re-published archive fails loudly instead of being tested silently.
+# "pinned" trusts only the versions and SHA-256 values committed in .herdr-version and reads no
+# manifest. "latest" takes the version from latest.json and the hash from that version's manifest.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASES="https://releases.herdr.dev"
@@ -39,15 +39,12 @@ pinned_field() { # <component> <column>
 }
 
 resolve() {
-  local channel="$1" component version sha manifest_sha
+  local channel="$1" component version sha
   for component in app core; do
     case "$channel" in
       pinned)
         version="$(pinned_field "$component" 2)"
         sha="$(pinned_field "$component" 3)"
-        manifest_sha="$(manifest_field "$component" "$version" ".targets[\"$TARGET\"].sha256")"
-        [ "$manifest_sha" = "$sha" ] ||
-          die "$component $version: upstream manifest SHA-256 differs from .herdr-version"
         ;;
       latest)
         version="$(manifest_field "$component" latest .version)"
@@ -77,14 +74,19 @@ download() { # <component> <version> <sha256> <downloads dir>
   printf '%s\n' "$file"
 }
 
+check_core_min() { # <app version> <core version>
+  local core_min
+  core_min="$(manifest_field app "$1" '.core_min // "0"')"
+  [ "$(printf '%s\n%s\n' "$core_min" "$2" | sort -V | head -n1)" = "$core_min" ] ||
+    die "app $1 needs core >= $core_min, got $2"
+}
+
 install() {
-  local channel="$1" dir="$2" release app_version core_version core_min bin archive
+  local channel="$1" dir="$2" release app_version core_version bin archive
   release="$(resolve "$channel")"
   app_version="$(sed -n 's/^app_version=//p' <<<"$release")"
   core_version="$(sed -n 's/^core_version=//p' <<<"$release")"
-  core_min="$(manifest_field app "$app_version" '.core_min // "0"')"
-  [ "$(printf '%s\n%s\n' "$core_min" "$core_version" | sort -V | head -n1)" = "$core_min" ] ||
-    die "app $app_version needs core >= $core_min, got $core_version"
+  if [ "$channel" = latest ]; then check_core_min "$app_version" "$core_version"; fi
   mkdir -p "$dir/downloads"
   bin="$dir/app-$app_version-core-$core_version"
   if [ ! -x "$bin/herdr-app" ] || [ ! -x "$bin/herdr-core" ]; then
@@ -106,10 +108,12 @@ case "${1:-}" in
   resolve) [ $# -eq 2 ] || die 'usage: resolve pinned|latest'; resolve "$2" ;;
   install) [ $# -eq 3 ] || die 'usage: install pinned|latest DIR'; install "$2" "$3" ;;
   pin)
-    resolve latest | awk -F= '
+    release="$(resolve latest)"
+    check_core_min "$(sed -n 's/^app_version=//p' <<<"$release")" "$(sed -n 's/^core_version=//p' <<<"$release")"
+    awk -F= '
       /_version=/ { split($1, k, "_"); v[k[1]] = $2 }
       /_sha256=/ { split($1, k, "_"); s[k[1]] = $2 }
-      END { print "app " v["app"] " " s["app"]; print "core " v["core"] " " s["core"] }'
+      END { print "app " v["app"] " " s["app"]; print "core " v["core"] " " s["core"] }' <<<"$release"
     ;;
   *) die 'usage: herdr-install.sh resolve|install|pin ...' ;;
 esac
