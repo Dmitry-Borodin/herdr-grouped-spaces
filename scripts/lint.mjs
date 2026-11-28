@@ -4,17 +4,15 @@
 //   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
 //   - grouping.js has no imports (it runs unchanged in Node and Herdr);
 //   - least privilege: main.js mentions exec, hc, fetch and writeTextFile exactly as often as
-//     the shipped base, and nothing else in the mod mentions them. Comments do not count; strings
-//     and everything else in the code do (scripts/js-code.mjs);
+//     the shipped base, and nothing else in the mod mentions them. Counted in the raw text,
+//     comments and strings included: no lexer to fool, so a comment naming one is rephrased;
 //   - every hunk that differs from the base carries a "grouped-spaces:" marker.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeLayout, pinnedVersion, OUTPUT } from "./make-layout.mjs";
-import { codeOnly } from "./js-code.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MOD = "mods/grouped-spaces";
@@ -53,33 +51,17 @@ if (version) {
 const grouping = read(`${MOD}/grouping.js`);
 if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}/grouping.js`, "must not import anything");
 
-// Least privilege, counted in the code without its comments. A file the lexer cannot read
-// cleanly, or whose code without comments is not valid JavaScript, fails instead of being trusted.
-const scratch = mkdtempSync(join(tmpdir(), "lint-"));
-process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
-const code = (path) => {
-  const { code: text, problems: lexed } = codeOnly(read(path));
-  for (const p of lexed) problem(path, `cannot tell code from comments: ${p}`);
-  const copy = join(scratch, `${path.replaceAll("/", "_")}.mjs`);
-  writeFileSync(copy, text);
-  try {
-    execFileSync(process.execPath, ["--check", copy], { stdio: "pipe" });
-  } catch (e) {
-    problem(path, `is not valid JavaScript once comments are removed: ${String(e.stderr ?? e.message).trim().split("\n")[0]}`);
-  }
-  return text;
-};
+// Least privilege, counted in the raw text.
+const RAW = "privileged names are counted in raw text, comments included; rephrase the comment";
 const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
 // Every mention, not only calls: an alias (const run = exec) would hide a call.
 const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
 const main = read(`${MOD}/main.js`);
-const mainCode = code(`${MOD}/main.js`);
 if (version && existsSync(join(root, baseMain))) {
   const base = read(baseMain);
-  const baseCode = code(baseMain);
   for (const name of PRIVILEGED) {
-    const [ours, theirs] = [uses(mainCode, name), uses(baseCode, name)];
-    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs}`);
+    const [ours, theirs] = [uses(main, name), uses(base, name)];
+    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs} (${RAW} if it is one)`);
   }
   // Every changed hunk is marked.
   let diff = "";
@@ -129,14 +111,14 @@ for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js"))
 }
 // Every read is of the groups file: the only readTextFile( calls are these two.
 const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(/\\/+$/, \"\")}/${FILE}`)"];
-for (const call of READS) if (!mainCode.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
+for (const call of READS) if (!main.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
 for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
-  const text = code(`${MOD}/${file}`);
-  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name}`);
+  const text = read(`${MOD}/${file}`);
+  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name} (${RAW} if it is one)`);
   if (/\breadTextFile\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not read files");
 }
 // Only main.js reads files, and only the groups file.
-const reads = count(mainCode, "readTextFile");
+const reads = count(main, "readTextFile");
 if (reads !== READS.length) problem(`${MOD}/main.js`, `expected ${READS.length} readTextFile( calls (the groups file here and remote), found ${reads}`);
 
 if (problems.length) {

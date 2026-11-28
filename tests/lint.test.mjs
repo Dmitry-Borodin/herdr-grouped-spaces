@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// scripts/lint.mjs on a copy of the repository with violations put in: names in comments do not
-// count, while every way of hiding a privileged call in code still fails.
+// scripts/lint.mjs on a copy of the repository with violations put in: privileged names are
+// counted in the raw text, so every way of hiding a call fails, and so does a comment naming one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -8,7 +8,6 @@ import { appendFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { codeOnly } from "../scripts/js-code.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -33,24 +32,23 @@ test("lint passes on the repository as it is", () => {
   assert.equal(r.status, 0, r.output);
 });
 
-test("lint: privileged names in comments do not count", () => {
-  const r = lintWith("main.js", `\n${M}: no exec(, hc(, fetch( or writeTextFile( here\n/* nor readTextFile(FILE) or fetch("x") */ ${M}\n`);
-  assert.equal(r.status, 0, r.output);
-  const g = lintWith("grouping.js", "\n// the shipped mod calls exec( and hc(, never fetch(\n");
-  assert.equal(g.status, 0, g.output);
-});
+const RAW = /privileged names are counted in raw text, comments included; rephrase the comment/;
+const mentions = (name) => new RegExp(`mentions ${name} \\d+ times, the shipped base \\d+ \\(${RAW.source} if it is one\\)`);
 
+// Each must fail. The comment-hiding tricks once got past a lexer that skipped comments.
 const VIOLATIONS = {
-  "an extra call": [`\nexec("sh"); ${M}\n`, /mentions exec \d+ times, the shipped base \d+/],
-  "an alias": [`\nconst h2 = hc; ${M}\n`, /mentions hc \d+ times, the shipped base \d+/],
-  "a call after a string holding //": [`\nconst s = "//"; fetch(s); ${M}\n`, /mentions fetch \d+ times, the shipped base \d+/],
-  "a call after a regex holding /*": [`\nconst r = /[/*]/; writeTextFile(r, ""); ${M} */\n`, /mentions writeTextFile \d+ times, the shipped base \d+/],
-  "a call inside a template": [`\nconst t = \`// \${exec("sh")} /*\`; ${M}\n`, /mentions exec \d+ times, the shipped base \d+/],
-  "a call after a nested template": [`\nconst u = \`\${\`//\${1}\`}\`; hc([]); ${M}\n`, /mentions hc \d+ times, the shipped base \d+/],
-  "a regex the lexer would misread as division": [`\nif (1) {} /[/*]/.test(""); exec("sh"); ${M} */\n`, /not valid JavaScript once comments are removed/],
-  "a regex pair after } that a division reading turns into a comment": [`\n{} /[/*]/.test(""); exec("sh"); /[*/]/.test(""); ${M}\n`, /ambiguous `\/` on line \d+/],
-  "a regex pair after ) that a division reading turns into a comment": [`\nif (1) /[/*]/.test(""), fetch("x"), /[*/]/; ${M}\n`, /ambiguous `\/` on line \d+/],
-  "an unterminated comment": [`\n${M}\n/* exec("sh")\n`, /cannot tell code from comments: unterminated comment/],
+  "a comment naming exec": [`\n${M}: never exec( anything here\n`, mentions("exec")],
+  "an extra call": [`\nexec("sh"); ${M}\n`, mentions("exec")],
+  "an alias": [`\nconst h2 = hc; ${M}\n`, mentions("hc")],
+  "a call after a string holding //": [`\nconst s = "//"; fetch(s); ${M}\n`, mentions("fetch")],
+  "a call after a regex holding /*": [`\nconst r = /[/*]/; writeTextFile(r, ""); ${M} */\n`, mentions("writeTextFile")],
+  "a call inside a template": [`\nconst t = \`// \${exec("sh")} /*\`; ${M}\n`, mentions("exec")],
+  "a call after a nested template": [`\nconst u = \`\${\`//\${1}\`}\`; hc([]); ${M}\n`, mentions("hc")],
+  "a regex after } read as division": [`\nif (1) {} /[/*]/.test(""); exec("sh"); ${M} */\n`, mentions("exec")],
+  "a regex pair after }": [`\n{} /[/*]/.test(""); exec("sh"); /[*/]/.test(""); ${M}\n`, mentions("exec")],
+  "a regex pair after )": [`\nif (1) /[/*]/.test(""), fetch("x"), /[*/]/; ${M}\n`, mentions("fetch")],
+  "a second ambiguous / that opens a string": [`\n{} /[/*]/.test(""), exec("sh"); {} /["]/.test(1); var x = /[*/]/; ${M}\n`, mentions("exec")],
+  "a call in an unterminated comment": [`\n${M}\n/* exec("sh")\n`, mentions("exec")],
   "an extra groups file read": [`\nreadTextFile("/etc/passwd"); ${M}\n`, /expected 2 readTextFile\( calls .*found 3/],
 };
 for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
@@ -61,33 +59,11 @@ for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
   });
 }
 
-test("lint fails on privileged code in grouping.js, not on comments there", () => {
-  const r = lintWith("grouping.js", `\nconst f = "/*"; fetch(f); // */\n`);
-  assert.equal(r.status, 1, r.output);
-  assert.match(r.output, /grouping\.js: must not use fetch/);
-});
-
-test("codeOnly: a division after ) or } that a regex reading would not change is not ambiguous", () => {
-  for (const src of ["const h = (a + b) / 2;\n// half", "const o = {} / 1;", "if (x) /re/.test(y);", "f(a) / g(b) / 2;"]) {
-    assert.deepEqual(codeOnly(src).problems, [], src);
-  }
-  // Strict on purpose: read as a regular expression, "/ 2; /" would end before the comment.
-  assert.match(codeOnly("const h = (a + b) / 2; // half").problems[0], /ambiguous `\/` on line 1/);
-});
-
-test("codeOnly blanks comments only, keeping strings, templates, regexes and line breaks", () => {
-  const src = [
-    'const a = "//not a comment"; // gone',
-    "const b = `/* kept ${c /* gone */ + 1} kept */`;",
-    "const d = x / y / z; /* gone",
-    "gone */ const e = /\\/*[/]/g.test(f) ? 1 : 2;",
-    "return /re/;",
-  ].join("\n");
-  const { code, problems } = codeOnly(src);
-  assert.deepEqual(problems, []);
-  assert.equal(code.length, src.length);
-  assert.equal(code.includes("gone"), false);
-  for (const kept of ['"//not a comment"', "`/* kept ${c ", " + 1} kept */`", "x / y / z;", "/\\/*[/]/g.test(f)", "return /re/;"]) {
-    assert.ok(code.includes(kept), kept);
+test("lint fails on privileged names in grouping.js, in code and in comments", () => {
+  for (const extra of [`\nconst f = "/*"; fetch(f); // */\n`, "\n// never fetch( here\n"]) {
+    const r = lintWith("grouping.js", extra);
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, /grouping\.js: must not use fetch/);
+    assert.match(r.output, RAW);
   }
 });
