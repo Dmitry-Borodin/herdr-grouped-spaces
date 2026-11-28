@@ -55,7 +55,7 @@ test("wrong shapes list every problem in file order", () => {
     ],
   });
   assert.deepEqual(parseGroups(fixture("no-schema.json")).problems, ["schema: missing", "groups: must be an array"]);
-  assert.deepEqual(parseGroups('{"schema":"1","groups":[]}').problems, ["schema: must be an integer"]);
+  assert.deepEqual(parseGroups('{"schema":"1","groups":[]}').problems, ["schema: must be an integer of at least 1"]);
 });
 
 test("duplicate ids name the first use", () => {
@@ -65,11 +65,43 @@ test("duplicate ids name the first use", () => {
   });
 });
 
-test("another schema is unsupported whatever its shape", () => {
-  assert.deepEqual(parseGroups(fixture("schema-2.json")), {
-    status: "unsupported",
-    problems: ["schema 2 is not supported; this version reads schema 1"],
+test("a newer schema without a compatible schema 1 is unsupported whatever its shape", () => {
+  const unsupported = { status: "unsupported", problems: ["schema 2 is not supported; this version reads schema 1"] };
+  assert.deepEqual(parseGroups(fixture("schema-2.json")), unsupported);
+  assert.deepEqual(parseGroups('{"schema":2,"compatible":2,"groups":"later"}'), unsupported);
+  assert.deepEqual(parseGroups('{"schema":3,"compatible":2}').problems, ["schema 3 is not supported; this version reads schema 1"]);
+});
+
+test("a newer schema compatible with schema 1 shows what schema 1 understands", () => {
+  assert.deepEqual(parseGroups(fixture("v2-compatible.json")), {
+    status: "ok",
+    groups: [
+      { id: "acme", title: "Acme", color: null, main: "/srv/work/acme/src", folders: ["/srv/work/acme"], spaces: [] },
+      { id: "tools", title: "tools", color: "ansi2", main: null, folders: [], spaces: ["s-1"] },
+    ],
+    notice: "written for schema 2; showing what schema 1 understands",
   });
+  // Known fields are still checked strictly.
+  assert.deepEqual(parseGroups('{"schema":2,"compatible":1,"groups":[{"id":"a","folders":"/a"}]}'), {
+    status: "invalid",
+    problems: ["groups[0].folders: must be an array"],
+  });
+  // Schema 1 may say so too; no notice then.
+  assert.deepEqual(parseGroups('{"schema":1,"compatible":1,"groups":[]}'), { status: "ok", groups: [] });
+});
+
+test("schema and compatible must be in range", () => {
+  const problems = (doc) => parseGroups(JSON.stringify({ groups: [], ...doc })).problems;
+  const range = "compatible: must be an integer from 1 to schema";
+  assert.deepEqual(problems({ schema: 2, compatible: 0 }), [range]);
+  assert.deepEqual(problems({ schema: 2, compatible: 3 }), [range]);
+  assert.deepEqual(problems({ schema: 1, compatible: 2 }), [range]);
+  assert.deepEqual(problems({ schema: 2, compatible: 1.5 }), [range]);
+  assert.deepEqual(problems({ schema: 2, compatible: "1" }), [range]);
+  assert.deepEqual(problems({ schema: 0 }), ["schema: must be an integer of at least 1"]);
+  assert.deepEqual(problems({ schema: -1, compatible: 1 }), ["schema: must be an integer of at least 1"]);
+  assert.deepEqual(problems({ schema: 1.5, compatible: 0 }), ["schema: must be an integer of at least 1", range]);
+  assert.equal(parseGroups('{"schema":0,"compatible":1,"groups":[]}').status, "invalid");
 });
 
 test("size and count limits", () => {
@@ -206,7 +238,9 @@ test("signature: per machine, changes with folders and with order", () => {
 test("the JSON Schema in docs states the same limits", () => {
   const schema = JSON.parse(readFileSync(new URL("../docs/groups.schema.json", import.meta.url), "utf8"));
   const group = schema.$defs.group.properties;
-  assert.equal(schema.properties.schema.const, SCHEMA);
+  assert.equal(schema.properties.schema.minimum, 1);
+  assert.equal(schema.properties.compatible.const, SCHEMA);
+  assert.deepEqual(schema.anyOf, [{ properties: { schema: { const: SCHEMA } } }, { required: ["compatible"] }]);
   assert.equal(schema.properties.groups.maxItems, LIMITS.groups);
   assert.equal(group.folders.maxItems, LIMITS.folders);
   assert.equal(group.spaces.maxItems, LIMITS.spaces);
@@ -219,7 +253,12 @@ test("colors: #rrggbb and Herdr's theme names only", () => {
   for (const color of ["#a1B2c3", "ansi0", "ansi15", "accent", "solid_foreground"]) {
     assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, color);
   }
-  for (const color of ["constructor", "toString", "valueOf", "__proto__", "ansi16", "red", "#abc", 4]) {
-    assert.equal(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color, folders: ["/a"] }] })).status, "invalid", String(color));
+  // An unknown name is the default color (docs/groups-file.md#versioning), prototype names too.
+  for (const color of ["constructor", "hasownproperty", "ansi16", "red", "teal"]) {
+    assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, null, color);
+  }
+  for (const color of ["toString", "valueOf", "__proto__", "Teal", "rgb(1,2,3)", "#abc", "#12345", "", 4]) {
+    assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color, folders: ["/a"] }] })).problems,
+      ["groups[0].color: must be a theme color name or #rrggbb"], String(color));
   }
 });

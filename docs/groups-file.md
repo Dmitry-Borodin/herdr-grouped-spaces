@@ -51,7 +51,8 @@ Top level:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `schema` | yes | The integer `1`. Any other value is "unsupported" (see [Errors](#errors)). |
+| `schema` | yes | The integer `1` for this page's format. A newer integer is read as described in [Versioning](#versioning); anything that is not an integer of at least 1 is "invalid". |
+| `compatible` | no | The oldest reader schema that still reads this file correctly: an integer from 1 to `schema`. Default: `schema`. See [Versioning](#versioning). |
 | `groups` | yes | An array of groups, at most 200. The sidebar shows them in this order. |
 | `generator` | no | Free text naming the tool that wrote the file. Not used by the mod. |
 
@@ -61,7 +62,7 @@ A group:
 |---|---|---|
 | `id` | yes | Unique within the file, `[A-Za-z0-9._-]{1,64}`. Also the key that remembers whether the group is folded, so keep it stable. |
 | `title` | no | What the header shows, up to 80 characters. Default: `id`. |
-| `color` | no | The header's dot: `#rrggbb`, or one of Herdr's theme color names: `ansi0` … `ansi15`, `background`, `surface`, `canvas`, `chrome`, `popover`, `raised`, `hover`, `selected`, `border`, `input`, `foreground`, `muted`, `dim`, `accent`, `accent_foreground`, `solid`, `solid_foreground`, `selection`, `working`, `blocked`, `done`, `idle`, `unknown`. Default: a dim dot. |
+| `color` | no | The header's dot: `#rrggbb`, or one of Herdr's theme color names: `ansi0` … `ansi15`, `background`, `surface`, `canvas`, `chrome`, `popover`, `raised`, `hover`, `selected`, `border`, `input`, `foreground`, `muted`, `dim`, `accent`, `accent_foreground`, `solid`, `solid_foreground`, `selection`, `working`, `blocked`, `done`, `idle`, `unknown`. Default: a dim dot. Any other lowercase name (`[a-z][a-z0-9_]{0,63}`) is read as no color, the default dot, so later versions may add names; other strings are invalid. |
 | `main` | no | The project's main checkout, an absolute path. Its space comes first in the group. Default: the first entry of `folders`. |
 | `folders` | one of these two | Absolute POSIX paths (start with `/`, no `~`), at most 64. A space belongs to the group when its folder is one of them or inside one. |
 | `spaces` | one of these two | Space ids, at most 500, as that machine knows them (`herdr-app ls` lists them). For a remote machine, the id with or without the `<machine>/` prefix Herdr shows. |
@@ -123,17 +124,58 @@ mod ignores the file and that machine's sidebar looks exactly like Herdr's shipp
 | Status | When | What the sidebar shows |
 |---|---|---|
 | missing | No file. | No groups. A dim `i` beside the `+` explains the path, only when no machine has a usable file. |
-| invalid | Not JSON, wrong shapes, duplicate ids, over a limit. | No groups on that machine; the `i` tooltip lists the problems. |
-| unsupported | `schema` is an integer other than `1`. | No groups on that machine; the `i` tooltip names the schema. |
+| invalid | Not JSON, wrong shapes, duplicate ids, over a limit, a `schema` that is not an integer of at least 1, or a `compatible` that is not an integer from 1 to `schema`. | No groups on that machine; the `i` tooltip lists the problems. |
+| unsupported | `schema` is above `1` and `compatible` is missing or above `1`. | No groups on that machine; the `i` tooltip names the schema. |
+
+A file with a newer `schema` and `compatible: 1` is not an error: its groups show, and the `i`
+tooltip quietly says "written for schema N; showing what schema 1 understands".
 
 Limits: the file is at most 256 KiB, 200 groups, 64 folders and 500 space ids per group.
+
+## Versioning
+
+`schema` names the format a file is written in; `compatible` names the oldest reader schema that
+still reads it correctly. This reader is schema 1:
+
+| File | This reader |
+|---|---|
+| `schema: 1` (with or without `compatible: 1`) | Reads it as described on this page. |
+| `schema` N above 1, `compatible: 1` | Reads only the fields on this page and ignores the rest. Its groups show, with the quiet `i` note "written for schema N; showing what schema 1 understands". |
+| `schema` N above 1, no `compatible`, or `compatible` above 1 | "unsupported": no groups on that machine; the `i` note names the schema. |
+| `schema` not an integer of at least 1, or `compatible` not an integer from 1 to `schema` | "invalid". |
+
+In a compatible read the fields this page defines are checked as strictly as in a schema 1 file:
+a wrong `folders` makes the file invalid whatever its schema says. Fields this page does not
+define never cause a problem, at any level.
+
+A change keeps an old reader correct, and so needs neither a new `schema` nor a lower
+`compatible`, only when it is one of these:
+
+- a new optional field in a group, or a new optional top-level key, whose absence the old reader
+  may assume;
+- a new value of an existing field whose unknown values this page says are read as absent. So far
+  that is `color` only: an unknown name is the default dot.
+
+Anything else (a new required field, a new meaning or shape for an existing field, a new value an
+old reader would reject or misread) is a new `schema`.
+
+These rules (reading `compatible`, and an unknown color name as the default dot) apply only to
+installs of Grouped Spaces from this version on. Older installs read a new color name as invalid
+and any schema other than 1 as unsupported, whatever `compatible` says.
+
+For writers:
+
+- Bump `schema` only for changes an old reader would misread.
+- Set `compatible` to the oldest schema that still reads the file correctly: `1` when a schema 1
+  reader showing only what it knows is still right, otherwise the new schema (or leave it out).
+- A file written for schema 1 readers needs no `compatible`.
 
 ## Writing the file
 
 - Write atomically: write a temporary file in the same directory, then rename it over
   `groups.json`. The directory exists for that.
-- Write only schema 1 until a later version of this page says otherwise. Additive changes (new
-  optional fields) keep schema 1; a reader that does not know a field ignores it.
+- Write schema 1 until a later version of this page says otherwise; see [Versioning](#versioning)
+  for when a version changes.
 - Keep group ids and order stable: ids remember folds, and the order is what people see.
 - Prefer `folders` for projects and `spaces` for exceptions: ids change when a space is closed and
   opened again.
