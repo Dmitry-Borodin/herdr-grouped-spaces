@@ -21,7 +21,7 @@ old="$(awk '$1 == "app" { print $2 }' .herdr-version)"
 [ "$old" != "$new" ] || die "already on $new"
 [ -f "base/$old/spaces/main.js" ] || die "base/$old is missing"
 [ ! -e "base/$new" ] || die "base/$new already exists"
-git diff --quiet -- mods layouts .herdr-version README.md || die 'commit or stash your changes to mods/, layouts/, .herdr-version and README.md first'
+git diff HEAD --quiet -- mods layouts .herdr-version README.md || die 'commit or stash your changes to mods/, layouts/, .herdr-version and README.md first'
 
 fetch() {
   curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
@@ -48,7 +48,8 @@ done
 jq -n --arg repo "$UPSTREAM" --arg tag "v$new" --arg commit "$commit" --argjson files "$files" \
   '{repository: $repo, tag: $tag, commit: $commit, license: "Apache-2.0", files: $files}' >"$staging/SOURCE.json"
 mv -- "$staging" "base/$new"
-trap - EXIT
+# From here on a failure leaves base/$new behind, and a rerun refuses while it exists.
+trap 'status=$?; [ "$status" -eq 0 ] || printf "rebase-herdr.sh: stopped; remove base/%s and restore the files above (git checkout -- mods layouts .herdr-version README.md) before a rerun\n" "$new" >&2' EXIT
 printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "$new"
 
 # Pin the release CI tests with: the app line from the upstream manifest; core stays unless the
@@ -66,15 +67,17 @@ fi
 sed -i -e "s|^// Derived from Herdr $old defaults/mods/spaces/main.js|// Derived from Herdr $new defaults/mods/spaces/main.js|" \
   -e "s|^// (github.com/herdrdev/herdr-app, commit [0-9a-f]*, Apache-2.0).|// (github.com/herdrdev/herdr-app, commit ${commit:0:8}, Apache-2.0).|" \
   mods/grouped-spaces/main.js
-sed -i "s/${old//./\\.}/$new/g" README.md
+# Only the provenance table names the base version.
+sed -i "/^| \`\(base\/\|mods\/grouped-spaces\/main.js\|layouts\/main-grouped.json\)/s/${old//./\\.}/$new/g" README.md
 
 node scripts/make-layout.mjs "$new"
 
 status=0
 git merge-file --diff3 -L grouped-spaces -L "herdr $old" -L "herdr $new" \
   mods/grouped-spaces/main.js "base/$old/spaces/main.js" "base/$new/spaces/main.js" || status=$?
-if [ "$status" -ne 0 ]; then
-  [ "$status" -gt 0 ] || die 'git merge-file failed'
+if [ "$status" -ge 127 ]; then
+  die "git merge-file failed (exit $status)"
+elif [ "$status" -ne 0 ]; then
   annotate error mods/grouped-spaces/main.js "$status conflict(s): resolve the diff3 markers, keeping every grouped-spaces: hook"
 fi
 cmp -s "base/$old/spaces/mod.json" "base/$new/spaces/mod.json" ||
@@ -87,4 +90,5 @@ Next:
   3. Update RECIPE.md if the shipped sidebar changed, and replace preview.png from the smoke run.
   4. Remove the old base: git rm -r base/$old
 EOF
+trap - EXIT
 exit "$((status > 0 ? 1 : 0))"

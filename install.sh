@@ -48,20 +48,20 @@ if [ ${#refusals[@]} -gt 0 ]; then
 fi
 
 mkdir -p "$h/mods" "$h/layouts"
-# Copy next to the target, then swap, so Herdr never loads a half-copied folder.
-staging="$(mktemp -d "$h/mods/.grouped-spaces.XXXXXX")"
+# Stage in Herdr's home, outside mods/ (Herdr watches mods/ and would load a half-copied folder),
+# then swap.
+staging="$(mktemp -d "$h/.grouped-spaces-install.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
-cp -R -- "$src/mods/grouped-spaces/." "$staging/"
-if [ -d "$mod" ]; then
-  old="$(mktemp -d "$h/mods/.grouped-spaces-old.XXXXXX")"
-  mv -- "$mod" "$old/grouped-spaces"
-  mv -- "$staging" "$mod"
-  rm -rf -- "$old"
-else
-  mv -- "$staging" "$mod"
+cp -R -- "$src/mods/grouped-spaces" "$staging/new"
+cp -- "$src/layouts/main-grouped.json" "$staging/main-grouped.json"
+if [ -f "$layout" ] && ! cmp -s "$layout" "$src/layouts/main-grouped.json"; then
+  # Edited by hand (or an older release): keep it next to the new one.
+  cp -- "$layout" "$layout.bak"
+  printf 'Kept the previous layout as %s\n' "$layout.bak"
 fi
-cp -- "$src/layouts/main-grouped.json" "$layout.tmp"
-mv -- "$layout.tmp" "$layout"
+if [ -d "$mod" ]; then mv -- "$mod" "$staging/old"; fi
+mv -- "$staging/new" "$mod"
+mv -- "$staging/main-grouped.json" "$layout"
 printf 'Installed %s and %s\n' "$mod" "$layout"
 
 if command -v herdr-app >/dev/null; then

@@ -7,8 +7,8 @@
 # Grouped Spaces: before the layouts are shown, spaces open on real Git checkouts in the sandbox
 # (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
-# the sidebar must be grouped (checked through the persisted space order and a screenshot that
-# differs from the flat one) and preview.png is cut from that window.
+# the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
+# headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -169,43 +169,63 @@ done
 
 space_order() { timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
 
+# Group dot colors that nothing else in the window uses, so finding them proves headers are drawn.
+acme_color='#3b6fd8' website_color='#2f9e6e'
+# header_pixels <png>: how many pixels of each group color the sidebar's spaces list shows.
+header_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" count "$1" 0 70 268 310 "$acme_color" "$website_color"; }
+
 if [ -d "$grouped_mod" ]; then
   group 'Grouped Spaces with a groups file'
   flat="$(space_order)"
   printf 'Order without a groups file: %s\n' "$flat"
+  # What Herdr's own sidebar does with these spaces: worktrees under their checkout, else as made.
+  shipped='notes website redesign private acme feature-x'
+  if [ "$flat" != "$shipped" ]; then
+    annotate error "$grouped_mod/main.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
+    failures=$((failures + 1))
+  fi
   mkdir -p "$HOME/.config/herdr-grouped-spaces"
-  jq -n --arg work "$work" '{
+  jq -n --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
     schema: 1, generator: "herdr-smoke",
     groups: [
-      {id: "acme", title: "Acme", color: "ansi4", main: "\($work)/acme/src", folders: ["\($work)/acme"]},
-      {id: "website", title: "Website", color: "ansi2", folders: ["\($work)/website", "\($work)/website-redesign"]}
+      {id: "acme", title: "Acme", color: $acme, main: "\($work)/acme/src", folders: ["\($work)/acme"]},
+      {id: "website", title: "Website", color: $website, folders: ["\($work)/website", "\($work)/website-redesign"]}
     ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
   cp -- "$HOME/.config/herdr-grouped-spaces/groups.json" "$out/groups.json"
   # A layout switch starts its mods fresh, so the file is read at once.
   do_cmd layout.switch '{"name":"main"}' >/dev/null
-  sleep 1
   do_cmd layout.switch '{"name":"main-grouped"}' >/dev/null
   endgroup
   verify main-grouped main-grouped-groups
+  # The first read and the git checks of six local repos take well under a second.
   expected='acme feature-x private website redesign notes'
-  grouped=''
-  for _ in $(seq 10); do grouped="$(space_order)"; [ "$grouped" = "$expected" ] && break; sleep 1; done
-  if [ "$flat" = "$expected" ]; then
-    annotate error "$grouped_mod/main.js" "the flat order already equals the grouped one ('$flat'); the fixture proves nothing"
-    failures=$((failures + 1))
-  elif [ "$grouped" != "$expected" ]; then
-    annotate error mods/grouped-spaces/main.js "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
+  grouped='' deadline=$((SECONDS + 5))
+  while :; do
+    grouped="$(space_order)"
+    if [ "$grouped" = "$expected" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+    sleep 0.5
+  done
+  if [ "$grouped" != "$expected" ]; then
+    annotate error "$grouped_mod/main.js" "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
     failures=$((failures + 1))
   else
     printf 'Grouped order: %s\n' "$grouped"
-    timeout 20 "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
-    if cmp -s "$out/shot-main-grouped.png" "$out/shot-main-grouped-groups.png"; then
-      annotate error mods/grouped-spaces/main.js 'the grouped screenshot is identical to the flat one'
-      failures=$((failures + 1))
-    fi
-    # The gallery picture: the sidebar and the start of the terminal, from the real window.
-    "$node" "$ROOT/scripts/png-crop.mjs" "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
   fi
+  timeout 20 "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
+  flat_pixels="$(header_pixels "$out/shot-main-grouped.png")"
+  grouped_pixels="$(header_pixels "$out/shot-main-grouped-groups.png")"
+  printf 'Group dot pixels: flat %s, grouped %s\n' "$flat_pixels" "$grouped_pixels"
+  if ! jq -e 'all(.[]; . == 0)' <<<"$flat_pixels" >/dev/null; then
+    annotate error "$grouped_mod/main.js" "the flat sidebar shows group colors: $flat_pixels"
+    failures=$((failures + 1))
+  fi
+  # An 8 px dot is about 30 pixels of its exact color; fewer means no header was drawn.
+  if ! jq -e 'all(.[]; . >= 20)' <<<"$grouped_pixels" >/dev/null; then
+    annotate error "$grouped_mod/main.js" "group headers are not drawn (dot pixels: $grouped_pixels)"
+    failures=$((failures + 1))
+  fi
+  # The gallery picture: the sidebar and the start of the terminal, from the real window.
+  "$node" "$ROOT/scripts/png-tool.mjs" crop "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
 fi
 
 for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do

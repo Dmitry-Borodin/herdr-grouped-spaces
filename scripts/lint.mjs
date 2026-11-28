@@ -73,6 +73,40 @@ if (version && existsSync(join(root, baseMain))) {
     if (!added.includes("grouped-spaces:")) problem(`${MOD}/main.js`, `change at ${where} has no "grouped-spaces:" marker`);
   }
 }
+// The herdr API the mod can reach: the base's imports plus exactly readTextFile and home, under
+// their own names, and no way around static imports.
+const herdrImports = (text) => {
+  const names = new Set();
+  for (const m of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']herdr["']/g)) {
+    for (const part of m[1].split(",").map((x) => x.trim()).filter(Boolean)) names.add(part);
+  }
+  return names;
+};
+const importSources = (text) => new Set([...text.matchAll(/^\s*import\b[^"']*["']([^"']+)["']/gm)].map((m) => m[1]));
+if (version && existsSync(join(root, baseMain))) {
+  const base = read(baseMain);
+  const expected = new Set([...herdrImports(base), "readTextFile", "home"]);
+  const actual = herdrImports(main);
+  const renamed = [...actual].filter((n) => /\sas\s/.test(n));
+  if (renamed.length) problem(`${MOD}/main.js`, `renames herdr imports: ${renamed.join(", ")}`);
+  const extra = [...actual].filter((n) => !expected.has(n));
+  const missing = [...expected].filter((n) => !actual.has(n));
+  if (extra.length) problem(`${MOD}/main.js`, `imports from "herdr" beyond the base plus readTextFile and home: ${extra.join(", ")}`);
+  if (missing.length) problem(`${MOD}/main.js`, `does not import from "herdr": ${missing.join(", ")}`);
+  const sources = [...importSources(main)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js");
+  if (sources.length) problem(`${MOD}/main.js`, `imports modules the base does not: ${sources.join(", ")}`);
+}
+for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js"))) {
+  const text = read(`${MOD}/${file}`);
+  if (/import\s*\*\s*as\b/.test(text)) problem(`${MOD}/${file}`, "must not use import * as");
+  if (/\bimport\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not use dynamic import(");
+  if (/\beval\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not call eval(");
+  if (/\bFunction\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not call Function(");
+  if (/\bglobalThis\b/.test(text)) problem(`${MOD}/${file}`, "must not reach globalThis");
+}
+// Every read is of the groups file: the only readTextFile( calls are these two.
+const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(/\\/+$/, \"\")}/${FILE}`)"];
+for (const call of READS) if (!main.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
 for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
   const text = read(`${MOD}/${file}`);
   for (const name of PRIVILEGED) if (count(text, name)) problem(`${MOD}/${file}`, `must not call ${name}(`);
@@ -80,7 +114,7 @@ for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") 
 }
 // Only main.js reads files, and only the groups file.
 const reads = count(main, "readTextFile");
-if (reads !== 2) problem(`${MOD}/main.js`, `expected 2 readTextFile( calls (local and remote groups file), found ${reads}`);
+if (reads !== READS.length) problem(`${MOD}/main.js`, `expected ${READS.length} readTextFile( calls (the groups file here and remote), found ${reads}`);
 
 if (problems.length) {
   for (const p of problems) console.error(p);

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Crop a PNG screenshot (8-bit RGB or RGBA, not interlaced, as `herdr-app shot` writes them)
-// with Node alone, so the smoke test can cut the gallery preview from a real window.
+// Read PNG screenshots (8-bit RGB or RGBA, not interlaced, as `herdr-app shot` writes them) with
+// Node alone: the smoke test cuts the gallery preview from a real window and checks that group
+// headers are drawn by counting their dot colors.
 //
-//   node scripts/png-crop.mjs IN.png OUT.png X Y WIDTH HEIGHT
+//   node scripts/png-tool.mjs crop IN.png OUT.png X Y WIDTH HEIGHT
+//   node scripts/png-tool.mjs count IN.png X Y WIDTH HEIGHT '#rrggbb' ...   prints {"#rrggbb": n}
 import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync, inflateSync, crc32 } from "node:zlib";
 
@@ -73,9 +75,24 @@ export function crop(image, x, y, width, height) {
   return { width, height, pixels };
 }
 
-const [input, output, ...box] = process.argv.slice(2);
-if (!input || !output || box.length !== 4) {
-  console.error("usage: node scripts/png-crop.mjs IN.png OUT.png X Y WIDTH HEIGHT");
+export function count(image, colors) {
+  const out = Object.fromEntries(colors.map((c) => [c, 0]));
+  const wanted = new Map(colors.map((c) => [parseInt(c.slice(1), 16), c]));
+  for (let p = 0; p < image.pixels.length; p += 4) {
+    const hit = wanted.get((image.pixels[p] << 16) | (image.pixels[p + 1] << 8) | image.pixels[p + 2]);
+    if (hit) out[hit]++;
+  }
+  return out;
+}
+
+const [command, ...args] = process.argv.slice(2);
+const box = (list) => list.map(Number);
+if (command === "crop" && args.length === 6) {
+  writeFileSync(args[1], encode(crop(decode(readFileSync(args[0])), ...box(args.slice(2)))));
+} else if (command === "count" && args.length >= 6 && args.slice(5).every((c) => /^#[0-9a-fA-F]{6}$/.test(c))) {
+  const colors = args.slice(5).map((c) => c.toLowerCase());
+  console.log(JSON.stringify(count(crop(decode(readFileSync(args[0])), ...box(args.slice(1, 5))), colors)));
+} else {
+  console.error("usage: png-tool.mjs crop IN OUT X Y W H | count IN X Y W H #rrggbb...");
   process.exit(2);
 }
-writeFileSync(output, encode(crop(decode(readFileSync(input)), ...box.map(Number))));
