@@ -39,7 +39,8 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   A folded group shows a `●` when any hidden space is blocked or done.
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
   drag only drops within the same group and kind (main checkout, other repos, other worktrees)
-  and the same machine, because grouping would put any other drop back.
+  and the same machine, because grouping would put any other drop back. No drag at all on a machine
+  whose order is not being saved (its drawn order is not the saved one).
 - The group order is saved with `space.move`, as Herdr saves worktree nesting, so the numbered
   space shortcuts, next/previous space and other screens follow the sidebar.
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
@@ -48,9 +49,10 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - A missing, invalid or unsupported file changes nothing but the `i` note.
 - The order is saved (`space.move`) only for a machine whose file is usable and whose spaces all
   have a real git answer for their current folder; until then the groups are drawn from the last
-  answers and nothing is saved, so a `cd` or a new space changes nothing on screen. At most three
-  order batches per machine until its file, spaces, folders or git answers change, so two screens
-  that disagree stop fighting. A space whose git never answers is reported by the `i` note.
+  answers and nothing is saved, so a `cd` or a new space changes nothing on screen. A space at its
+  machine's home (no folder) needs no answer. At most three order batches per machine, plus five
+  retries of a batch that did not land, until its file, spaces, folders or git's repo answers
+  change (branch and ahead/behind do not count), so two screens that disagree stop fighting. A space whose git never answers is reported by the `i` note.
 
 ## Built from
 
