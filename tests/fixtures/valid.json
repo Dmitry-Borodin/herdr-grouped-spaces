@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "generator": "fixture",
+  "x-producer": { "anything": true },
+  "groups": [
+    {
+      "id": "acme",
+      "title": "Acme",
+      "color": "ansi4",
+      "main": "/srv/work/acme/src/",
+      "folders": ["/srv/work/acme"],
+      "spaces": ["3f9c2a"],
+      "x-note": "ignored"
+    },
+    { "id": "tools", "folders": ["/home/dev/tools"] },
+    { "id": "pinned.only", "color": "#a1b2c3", "spaces": ["s-1"] }
+  ]
+}

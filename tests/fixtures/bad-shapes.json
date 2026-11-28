@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "groups": [
+    "not an object",
+    { "title": 42, "color": "rgb(1,2,3)", "folders": "/srv" },
+    { "id": "has space", "main": "~/src", "folders": ["relative/path", "/ok"], "spaces": [""] },
+    { "id": "empty", "folders": [], "spaces": [] },
+    { "id": "long", "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "folders": ["/x"] }
+  ]
+}

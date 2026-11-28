@@ -51,6 +51,8 @@ jobs:
           node-version: lts/*
       - name: node --test
         run: scripts/run-tests.sh
+      - name: Mod lint (pristine base, generated layout, least privilege, change markers)
+        run: node scripts/lint.mjs
 
   herdr:
     name: Herdr (pinned)

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+// Repository rules the generic checks do not cover. Reports every problem, then exits 1 if any.
+//   - base/<version>/ files match the checksums in their SOURCE.json;
+//   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
+//   - grouping.js has no imports (it runs unchanged in Node and Herdr);
+//   - least privilege: main.js calls exec(, hc(, fetch( and writeTextFile( exactly as often as
+//     the shipped base, and nothing else in the mod calls them;
+//   - every hunk that differs from the base carries a "grouped-spaces:" marker.
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { makeLayout, pinnedVersion, OUTPUT } from "./make-layout.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const MOD = "mods/grouped-spaces";
+const PRIVILEGED = ["exec", "hc", "fetch", "writeTextFile"];
+const problems = [];
+const problem = (file, message) => problems.push(`${file}: ${message}`);
+const read = (path) => readFileSync(join(root, path), "utf8");
+
+let version = null;
+try { version = pinnedVersion(); } catch (e) { problem(".herdr-version", e.message); }
+
+// Pristine bases.
+for (const dir of readdirSync(join(root, "base"))) {
+  const source = `base/${dir}/SOURCE.json`;
+  let files;
+  try { ({ files } = JSON.parse(read(source))); } catch (e) { problem(source, `unreadable: ${e.message}`); continue; }
+  for (const [path, { sha256 }] of Object.entries(files ?? {})) {
+    const file = `base/${dir}/${path}`;
+    if (!existsSync(join(root, file))) { problem(file, "missing"); continue; }
+    const actual = createHash("sha256").update(readFileSync(join(root, file))).digest("hex");
+    if (actual !== sha256) problem(file, `SHA-256 ${actual} differs from ${source}`);
+  }
+}
+const baseMain = version && `base/${version}/spaces/main.js`;
+if (version && !existsSync(join(root, baseMain))) problem(baseMain, `missing: .herdr-version pins app ${version}`);
+
+// Generated layout.
+if (version) {
+  try {
+    const current = existsSync(join(root, OUTPUT)) ? read(OUTPUT) : null;
+    if (current !== makeLayout(version)) problem(OUTPUT, "differs from `node scripts/make-layout.mjs` output");
+  } catch (e) { problem(OUTPUT, e.message); }
+}
+
+// grouping.js stays import-free.
+const grouping = read(`${MOD}/grouping.js`);
+if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}/grouping.js`, "must not import anything");
+
+// Least privilege.
+const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
+const main = read(`${MOD}/main.js`);
+if (version && existsSync(join(root, baseMain))) {
+  const base = read(baseMain);
+  for (const name of PRIVILEGED) {
+    const [ours, theirs] = [count(main, name), count(base, name)];
+    if (ours !== theirs) problem(`${MOD}/main.js`, `calls ${name}( ${ours} times, the shipped base ${theirs}`);
+  }
+  // Every changed hunk is marked.
+  let diff = "";
+  try {
+    execFileSync("git", ["diff", "--no-index", "--no-color", "-U0", join(root, baseMain), join(root, MOD, "main.js")], { encoding: "utf8" });
+  } catch (e) {
+    if (e.status !== 1) problem(`${MOD}/main.js`, `git diff failed: ${e.message}`);
+    diff = e.stdout ?? "";
+  }
+  for (const hunk of diff.split(/^@@/m).slice(1)) {
+    const where = hunk.slice(0, hunk.indexOf("@@")).trim();
+    const added = hunk.split("\n").filter((l) => l.startsWith("+")).join("\n");
+    if (!added.includes("grouped-spaces:")) problem(`${MOD}/main.js`, `change at ${where} has no "grouped-spaces:" marker`);
+  }
+}
+for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
+  const text = read(`${MOD}/${file}`);
+  for (const name of PRIVILEGED) if (count(text, name)) problem(`${MOD}/${file}`, `must not call ${name}(`);
+  if (/\breadTextFile\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not read files");
+}
+// Only main.js reads files, and only the groups file.
+const reads = count(main, "readTextFile");
+if (reads !== 2) problem(`${MOD}/main.js`, `expected 2 readTextFile( calls (local and remote groups file), found ${reads}`);
+
+if (problems.length) {
+  for (const p of problems) console.error(p);
+  console.error(`lint: ${problems.length} problem(s)`);
+  process.exit(1);
+}
+console.log("lint passed");

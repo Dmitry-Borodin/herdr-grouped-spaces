@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: Apache-2.0
+// The sidebar view, with Herdr's modules replaced by recording stubs (tests/stubs), as Herdr's
+// own scripts/spaces.test.ts does. The differential tests run the pristine shipped mod from
+// base/ next to ours: without a usable groups file both must draw and do the same.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import { pinnedVersion } from "../scripts/make-layout.mjs";
+
+register("./stubs/hooks.mjs", import.meta.url);
+const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./stubs/env.mjs");
+const { default: Base } = await import(`../base/${pinnedVersion()}/spaces/main.js`);
+const { default: Grouped } = await import("../mods/grouped-spaces/main.js");
+const { FILE } = await import("../mods/grouped-spaces/grouping.js");
+
+const LOCAL_FILE = `/home/test/${FILE}`;
+
+function storage(entries = {}) {
+  const map = new Map(Object.entries(entries));
+  return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k) };
+}
+
+// spaces: [{ id, folder, machine?, active?, status?, repo?, linked? }]; repo/linked become the git
+// info the shipped mod would have looked up (its exec is not available here).
+async function mount(Mod, spaces, { files = {}, store = storage(), machines } = {}) {
+  fresh({
+    files,
+    spaces: spaces.map(({ repo, linked, ...s }) => ({ name: s.id.split("/").pop(), machine: null, active: false, status: null, tabs: [], ...s })),
+    ...(machines ? { machines } : {}),
+  });
+  globalThis.localStorage = store;
+  const tasks = [];
+  const cx = { notified: 0, timer: { every() {} }, notify() { this.notified++; }, spawn(fn) { tasks.push(fn(cx)); } };
+  const view = new Mod();
+  view.init({}, cx);
+  for (const s of spaces) {
+    if (!s.repo) continue;
+    const machine = s.machine ?? null;
+    view.git[JSON.stringify([machine, s.folder])] = {
+      name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
+    };
+  }
+  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  await settle();
+  return { view, cx, settle, store };
+}
+
+// Apply the space.move batch the view asked for, as the core would.
+function flush() {
+  const moves = env.runs.filter((r) => r[0] === "space.move");
+  for (const [, { id, index }] of moves) {
+    const from = env.spaces.findIndex((s) => s.id === id);
+    env.spaces.splice(index - 1, 0, env.spaces.splice(from, 1)[0]);
+  }
+  return moves.map((r) => r[1]);
+}
+
+const list = (tree) => children(children(tree)[1]);
+const order = () => env.spaces.map((s) => s.id);
+const tooltip = (el) => calls(el).find((c) => c[0] === "tooltip")?.[1];
+const noteText = (tree) => { const mark = findById(tree, "groups-note-mark"); return mark && tooltip(mark); };
+
+// Render, let the batch land, render again: what a person sees after the first moment.
+function settleRender(view) {
+  const first = view.render();
+  const moves = flush();
+  const second = view.render();
+  return { first, second, moves, runs: [...env.runs] };
+}
+
+const SCENARIOS = {
+  "worktrees and a nested repo": [
+    { id: "notes", folder: "/home/dev/notes" },
+    { id: "tree", folder: "/wt/topic", repo: "/srv/acme/src/.git", linked: true },
+    { id: "main", folder: "/srv/acme/src", repo: "/srv/acme/src/.git", active: true },
+    { id: "nested", folder: "/srv/acme/src/private", repo: "/srv/acme/src/private/.git" },
+    { id: "orphan", folder: "/wt/other", repo: "/srv/gone/.git", linked: true },
+  ],
+  "two machines": [
+    { id: "a", folder: "/a" },
+    { id: "b", folder: "/srv/acme", active: true },
+    { id: "cloud/r1", folder: "/r1", machine: "cloud" },
+    { id: "cloud/r2", folder: "/srv/acme", machine: "cloud", repo: "/srv/acme/.git" },
+  ],
+};
+const UNUSABLE = {
+  missing: {},
+  invalid: { [LOCAL_FILE]: '{"schema":1,"groups":[{"id":"bad id"}]}', [`cloud:${FILE}`]: "{" },
+  unsupported: { [LOCAL_FILE]: '{"schema":2}', [`cloud:${FILE}`]: '{"schema":3}' },
+  unreachable: { [LOCAL_FILE]: new Error("too big"), [`cloud:${FILE}`]: new Error("machine away") },
+};
+
+for (const [scenario, spaces] of Object.entries(SCENARIOS)) {
+  for (const [kind, files] of Object.entries(UNUSABLE)) {
+    test(`without a usable file (${kind}) it draws and moves exactly like the shipped mod: ${scenario}`, async () => {
+      const base = await mount(Base, spaces, { files });
+      const shipped = settleRender(base.view);
+      const shippedOrder = order();
+      const ours = await mount(Grouped, spaces, { files });
+      const mine = settleRender(ours.view);
+      assert.deepEqual(plain(mine.first, ["groups-note"]), plain(shipped.first));
+      assert.deepEqual(plain(mine.second, ["groups-note"]), plain(shipped.second));
+      assert.deepEqual(mine.runs, shipped.runs);
+      assert.deepEqual(order(), shippedOrder);
+      assert.equal(ours.view.activeAt, base.view.activeAt);
+      assert.deepEqual(env.privileged.filter((p) => p[0] === "exec"), []);
+      const note = findById(mine.second, "groups-note");
+      if (kind === "unreachable") assert.equal(note, null);
+      else assert.ok(note, "a note explains why there are no groups");
+      if (kind === "missing") assert.match(noteText(note), /No groups file/);
+      if (kind === "invalid") assert.match(noteText(note), /This computer: .* is not used:\ngroups\[0\]\.id: must match/);
+      if (kind === "unsupported") assert.match(noteText(note), /schema 2 is not supported/);
+    });
+  }
+}
+
+const GROUPS = JSON.stringify({
+  schema: 1,
+  groups: [
+    { id: "acme", title: "Acme", color: "ansi4", main: "/srv/acme/src", folders: ["/srv/acme"] },
+    { id: "tools", color: "#123456", folders: ["/home/dev/tools"] },
+    { id: "empty", folders: ["/nowhere"] },
+  ],
+});
+const LOCAL = [
+  { id: "notes", folder: "/home/dev/notes" },
+  { id: "tool", folder: "/home/dev/tools/x", status: "blocked" },
+  { id: "tree", folder: "/wt/topic", repo: "/srv/acme/src/.git", linked: true },
+  { id: "nested", folder: "/srv/acme/src/private", repo: "/srv/acme/src/private/.git" },
+  { id: "main", folder: "/srv/acme/src", repo: "/srv/acme/src/.git" },
+  { id: "orphan", folder: "/wt/old", repo: "/srv/acme/other/.git", linked: true },
+];
+
+const ids = (items) => items.map(idOf);
+
+test("groups: headers in file order, members indented, empty groups hidden, order persisted", async () => {
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const { second, moves } = settleRender(view);
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+  assert.ok(moves.length > 0);
+  const items = list(second);
+  assert.deepEqual(ids(items), [
+    'group-[null,"acme"]', "space-main", "space-tree", "space-nested", "space-orphan",
+    'group-[null,"tools"]', "space-tool",
+    "space-notes",
+  ]);
+  const indented = items.map((el) => calls(el).some((c) => c[0] === "ml" && c[1] === 12));
+  assert.deepEqual(indented, [false, true, true, true, true, false, true, false]);
+  assert.deepEqual(texts(items[0]), ["Acme"]);
+  assert.ok(children(items[0]).some((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg" && x[1] === "#5b8def")));
+  assert.equal(findById(second, "groups-note"), null);
+  // The batch landed: the next render asks for nothing.
+  env.runs.length = 0;
+  view.render();
+  assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), []);
+});
+
+test("groups: folding hides members, shows a count and attention, and is kept per client", async () => {
+  const store = storage();
+  const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, store });
+  settleRender(view);
+  let items = list(view.render());
+  handlers(items[5]).on_click({}, cx);
+  assert.deepEqual(JSON.parse(store.map.get("groups.folded")), ['[null,"tools"]']);
+  items = list(view.render());
+  assert.deepEqual(ids(items), ['group-[null,"acme"]', "space-main", "space-tree", "space-nested", "space-orphan", 'group-[null,"tools"]', "space-notes"]);
+  assert.deepEqual(texts(items[5]), ["tools", "●", "1"]);
+  // A new view (another start) reads the fold back.
+  const again = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, store });
+  assert.equal(again.view.groupsFolded.has('[null,"tools"]'), true);
+  handlers(list(again.view.render())[0]).on_click({}, cx);
+  assert.deepEqual(JSON.parse(store.map.get("groups.folded")).sort(), ['[null,"acme"]', '[null,"tools"]']);
+});
+
+test("groups: the active row's place counts headers; a folded group has none", async () => {
+  const spaces = LOCAL.map((s) => ({ ...s, active: s.id === "tool" }));
+  const { view, cx } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS } });
+  const { second } = settleRender(view);
+  assert.equal(view.activeAt, 6);
+  assert.deepEqual(view.scroll.calls.at(-1), 6);
+  handlers(list(second)[5]).on_click({}, cx);
+  view.render();
+  assert.equal(view.activeAt, -1);
+});
+
+test("groups: a drag only targets rows of the same group", async () => {
+  const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const items = list(settleRender(view).second);
+  view.pressed = "nested";
+  view.over = "nested";
+  handlers(findById(items[7], "space-notes")).on_mouse_move({}, cx);
+  assert.equal(view.over, null);
+  handlers(findById(items[6], "space-tool")).on_mouse_move({}, cx);
+  assert.equal(view.over, null);
+  handlers(findById(items[4], "space-orphan")).on_mouse_move({}, cx);
+  assert.equal(view.over, "orphan");
+});
+
+test("groups: the narrow rail draws a thin colored header that folds", async () => {
+  const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  settleRender(view);
+  env.layout = { id: "sidebar", size: { px: 60 } };
+  const items = list(view.render());
+  assert.equal(items.length, 8);
+  const head = findById(items[0], 'group-[null,"acme"]');
+  assert.equal(tooltip(head), "Acme");
+  handlers(head).on_click({}, cx);
+  assert.equal(list(view.render()).length, 4);
+  assert.equal(findById(view.render(), "groups-note"), null);
+});
+
+test("remote machines: each machine's own file, read home-relative there", async () => {
+  const spaces = [
+    { id: "l1", folder: "/x" },
+    { id: "l2", folder: "/srv/acme/src" },
+    { id: "cloud/r1", folder: "/misc", machine: "cloud" },
+    { id: "cloud/r2", folder: "/data", machine: "cloud" },
+  ];
+  const cloudFile = JSON.stringify({ schema: 1, groups: [{ id: "data", title: "Data", spaces: ["r2"] }] });
+  const { view } = await mount(Grouped, spaces, {
+    files: { [LOCAL_FILE]: GROUPS, [`cloud:${FILE}`]: cloudFile },
+    machines: [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }],
+  });
+  assert.deepEqual(env.reads.sort(), [`cloud:${FILE}`, LOCAL_FILE].sort());
+  const { second } = settleRender(view);
+  assert.deepEqual(order(), ["l2", "l1", "cloud/r2", "cloud/r1"]);
+  assert.deepEqual(texts(second).filter((t) => ["Acme", "Data"].includes(t)), ["Acme", "Data"]);
+});
+
+test("one machine valid: missing files elsewhere are quiet, invalid ones are noted", async () => {
+  const spaces = [{ id: "l1", folder: "/srv/acme" }, { id: "cloud/r1", folder: "/r", machine: "cloud" }];
+  const quiet = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS } });
+  assert.equal(findById(quiet.view.render(), "groups-note"), null);
+  const noted = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS, [`cloud:${FILE}`]: "[]" } });
+  assert.match(noteText(noted.view.render()), /^cloud: ~\/\.config\/herdr-grouped-spaces\/groups\.json is not used:\nthe file is not a JSON object$/);
+});
+
+test("reads: again on a space change after 5 s, every minute while active; a failed read keeps the last good state", async () => {
+  const { view, cx, settle } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const t0 = view.groupFiles[""].readAt;
+  assert.equal(env.reads.length, 1);
+  env.spaces.push({ id: "new", name: "new", folder: "/srv/acme/new", machine: null, active: false, status: null, tabs: [] });
+  view.checkGroups(t0 + 1000, env.spaces, cx);
+  assert.equal(env.reads.length, 1, "rate-limited");
+  view.checkGroups(t0 + 5000, env.spaces, cx);
+  await settle();
+  assert.equal(env.reads.length, 2);
+  view.checkGroups(t0 + 30000, env.spaces, cx);
+  assert.equal(env.reads.length, 2, "nothing changed");
+  env.files[LOCAL_FILE] = new Error("unreachable");
+  view.checkGroups(t0 + 65000, env.spaces, cx);
+  await settle();
+  assert.equal(env.reads.length, 3, "the minute fallback");
+  assert.equal(view.groupFiles[""].state.status, "ok");
+  env.window = { active: false };
+  view.checkGroups(t0 + 200000, env.spaces, cx);
+  assert.equal(env.reads.length, 3, "no fallback while the window is in the background");
+  env.files[LOCAL_FILE] = null;
+  env.window = { active: true };
+  view.checkGroups(t0 + 300000, env.spaces, cx);
+  await settle();
+  assert.equal(view.groupFiles[""].state.status, "missing");
+});
+
+test("the mod never runs programs or writes files", async () => {
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  settleRender(view);
+  assert.deepEqual(env.privileged.map((p) => p[0]), ["hc"]); // the shipped machine list, as in base
+});

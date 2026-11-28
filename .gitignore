@@ -27,3 +27,7 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
+
+# Editor helpers herdr-app check writes into a mod folder
+mods/*/jsconfig.json
+mods/*/*.d.ts

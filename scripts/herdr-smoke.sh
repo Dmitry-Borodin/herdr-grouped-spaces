@@ -2,7 +2,13 @@
 # Open the real Herdr window on a virtual X display with a throwaway home holding this
 # repository's mods/ and layouts/, switch to each repository layout and fail if Herdr reports
 # errors from files or mods. Saves a screenshot per layout. Needs Xvfb and a software Vulkan
-# driver (Mesa lavapipe), herdr-app and herdr-core.
+# driver (Mesa lavapipe), herdr-app, herdr-core, git and Node.js.
+#
+# Grouped Spaces: before the layouts are shown, spaces open on real Git checkouts in the sandbox
+# (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
+# the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
+# the sidebar must be grouped (checked through the persisted space order) and preview.png is cut
+# from that window.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -16,6 +22,8 @@ app="$bin/herdr-app"
 if [ ! -x "$app" ] || [ ! -x "$bin/herdr-core" ]; then die "herdr-app and herdr-core expected in $bin"; fi
 command -v Xvfb >/dev/null || die 'requires Xvfb'
 command -v jq >/dev/null || die 'requires jq'
+command -v git >/dev/null || die 'requires git'
+command -v node >/dev/null || die 'requires node'
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
@@ -44,6 +52,8 @@ mods=("$ROOT"/mods/*/)
 layouts=("$ROOT"/layouts/*.json)
 for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
 for file in "$ROOT"/layouts/*; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
+# The first-run welcome would cover the window in every screenshot; mark it as skipped.
+printf '{"frame.welcomed":"skipped"}\n' >"$HERDR_APP_HOME/shared.json"
 if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
   annotate notice '' 'No mods/ or layouts/ yet; only checking that the shipped Herdr window opens.'
 fi
@@ -68,10 +78,11 @@ done
 [ -s "$sandbox/status.json" ] || { cat "$out/herdr-app.log" >&2; die 'herdr-app window did not answer status'; }
 
 failures=0
-# verify <layout name>: wait until it shows, let mods settle, then require no reported errors.
+# verify <layout name> [shot label]: wait until it shows, let mods settle, then require no
+# reported errors.
 verify() {
-  local name="$1" shown=''
-  group "layout $name"
+  local name="$1" label="${2:-$1}" shown=''
+  group "layout $name ($label)"
   for _ in $(seq 30); do
     status_json >"$sandbox/status.json" || true
     shown="$(jq -r '.layout // empty' "$sandbox/status.json" 2>/dev/null || true)"
@@ -80,9 +91,9 @@ verify() {
   done
   sleep 3 # async mod work (timers, first data) reports errors shortly after the first frame
   status_json >"$sandbox/status.json" || true
-  cp -- "$sandbox/status.json" "$out/status-$name.json"
+  cp -- "$sandbox/status.json" "$out/status-$label.json"
   cat "$sandbox/status.json"
-  "$app" shot "$out/shot-$name.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
+  "$app" shot "$out/shot-$label.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
   endgroup
   if [ "$shown" != "$name" ]; then
     annotate error "layouts/$name.json" "Herdr did not show layout $name (shows '${shown:-nothing}')"
@@ -92,6 +103,37 @@ verify() {
     failures=$((failures + 1))
   fi
 }
+
+# do_cmd <command> <json args>: run a window command, print its answer.
+do_cmd() { "$app" 'do' "$1" "$2"; }
+
+# Real checkouts for Grouped Spaces: what the shipped sidebar nests and what the groups file names.
+work="$sandbox/work"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=smoke@example.invalid
+export GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=smoke@example.invalid
+make_repo() { mkdir -p "$1" && git -C "$1" init -q -b main && git -C "$1" commit -q --allow-empty -m init; }
+make_repo "$work/acme/src"
+make_repo "$work/acme/src/private" # a nested repo inside the main checkout
+git -C "$work/acme/src" worktree add -q -b feature-x "$HOME/.herdr/worktrees/src/feature-x"
+make_repo "$work/website"
+git -C "$work/website" worktree add -q -b redesign "$work/website-redesign"
+mkdir -p "$work/notes"
+
+# Created out of order, so both the shipped nesting and the groups have something to do.
+new_space() { # <name> <folder>
+  do_cmd space.new "$(jq -cn --arg name "$1" --arg folder "$2" '{name: $name, folder: $folder, focus: false}')" |
+    jq -r '.space'
+}
+if [ -d "$ROOT/mods/grouped-spaces" ]; then
+  new_space notes "$work/notes" >/dev/null
+  new_space feature-x "$HOME/.herdr/worktrees/src/feature-x" >/dev/null
+  new_space redesign "$work/website-redesign" >/dev/null
+  new_space website "$work/website" >/dev/null
+  new_space private "$work/acme/src/private" >/dev/null
+  acme="$(new_space acme "$work/acme/src")"
+  do_cmd space.select "$(jq -cn --arg id "$acme" '{id: $id}')" >/dev/null
+  sleep 2
+fi
 
 verify main
 for file in "${layouts[@]}"; do
@@ -103,6 +145,40 @@ for file in "${layouts[@]}"; do
   }
   verify "$name"
 done
+
+space_order() { "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
+
+if [ -d "$ROOT/mods/grouped-spaces" ]; then
+  group 'Grouped Spaces with a groups file'
+  flat="$(space_order)"
+  printf 'Order without a groups file: %s\n' "$flat"
+  mkdir -p "$HOME/.config/herdr-grouped-spaces"
+  jq -n --arg work "$work" '{
+    schema: 1, generator: "herdr-smoke",
+    groups: [
+      {id: "acme", title: "Acme", color: "ansi4", main: "\($work)/acme/src", folders: ["\($work)/acme"]},
+      {id: "website", title: "Website", color: "ansi2", folders: ["\($work)/website", "\($work)/website-redesign"]}
+    ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
+  cp -- "$HOME/.config/herdr-grouped-spaces/groups.json" "$out/groups.json"
+  # A layout switch starts its mods fresh, so the file is read at once.
+  do_cmd layout.switch '{"name":"main"}' >/dev/null
+  sleep 1
+  do_cmd layout.switch '{"name":"main-grouped"}' >/dev/null
+  endgroup
+  verify main-grouped main-grouped-groups
+  expected='acme feature-x private website redesign notes'
+  grouped=''
+  for _ in $(seq 10); do grouped="$(space_order)"; [ "$grouped" = "$expected" ] && break; sleep 1; done
+  if [ "$grouped" != "$expected" ]; then
+    annotate error mods/grouped-spaces/main.js "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
+    failures=$((failures + 1))
+  else
+    printf 'Grouped order: %s\n' "$grouped"
+    "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
+    # The gallery picture: the sidebar and the start of the terminal, from the real window.
+    node "$ROOT/scripts/png-crop.mjs" "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
+  fi
+fi
 
 for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do
   annotate error '' "Herdr wrote ${file#"$HERDR_APP_HOME"/}: $(head -c 2000 "$file")"
