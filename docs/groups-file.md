@@ -124,7 +124,7 @@ mod ignores the file and that machine's sidebar looks exactly like Herdr's shipp
 | Status | When | What the sidebar shows |
 |---|---|---|
 | missing | No file. | No groups. A dim `i` beside the `+` explains the path, only when no machine has a usable file. |
-| invalid | Not JSON, wrong shapes, duplicate ids, over a limit. | No groups on that machine; the `i` tooltip lists the problems. |
+| invalid | Not JSON, wrong shapes, duplicate ids, over a limit, a `schema` that is not an integer of at least 1, or a `compatible` that is not an integer from 1 to `schema`. | No groups on that machine; the `i` tooltip lists the problems. |
 | unsupported | `schema` is above `1` and `compatible` is missing or above `1`. | No groups on that machine; the `i` tooltip names the schema. |
 
 A file with a newer `schema` and `compatible: 1` is not an error: its groups show, and the `i`
@@ -158,6 +158,10 @@ A change keeps an old reader correct, and so needs neither a new `schema` nor a 
 
 Anything else (a new required field, a new meaning or shape for an existing field, a new value an
 old reader would reject or misread) is a new `schema`.
+
+These rules (reading `compatible`, and an unknown color name as the default dot) apply only to
+installs of Grouped Spaces from this version on. Older installs read a new color name as invalid
+and any schema other than 1 as unsupported, whatever `compatible` says.
 
 For writers:
 

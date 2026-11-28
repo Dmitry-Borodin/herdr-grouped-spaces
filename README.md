@@ -142,7 +142,9 @@ hand-edited file. The mod only reads it, so the writer owns its content.
   never reads a partial file.
 - Write `"schema": 1`. A later schema that old readers can still read sets `"compatible": 1`;
   without it, a mod that knows only schema 1 shows no groups for that file
-  ([versioning](docs/groups-file.md#versioning)).
+  ([versioning](docs/groups-file.md#versioning)). Only installs from this version on read
+  `compatible` and treat an unknown color name as the default; older installs treat a new color
+  as invalid and a newer schema as unsupported.
 - Keep group ids and order stable: ids remember which groups are folded, and the sidebar uses file
   order.
 
@@ -161,6 +163,7 @@ usable one.
 |---|---|
 | Sidebar is flat, no note | The layout in use is not `main-grouped` (`herdr-app status`), or another machine has a usable file. |
 | Sidebar is flat, with a note | No file, an invalid file or an unsupported schema; hover the note for the reason. |
+| Grouped, with a note | The file is written for a newer schema with `"compatible": 1`; only what schema 1 understands is shown. |
 | A space is outside its group | Its id or folder does not match the group's rules ([matching](docs/groups-file.md#which-group-a-space-joins)). |
 | Groups are stale | The file is re-read within a minute while the window is in front; switching layouts reads it at once. |
 | The mod fails to load | Run `herdr-app check ~/.config/herdr-app/mods/grouped-spaces` and `herdr-app status`. |
