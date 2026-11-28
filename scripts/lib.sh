@@ -64,3 +64,19 @@ sandbox_env() {
     mkdir -p "$1/AppData/Roaming" "$1/AppData/Local"
   fi
 }
+
+# private_dir <dir>: create it readable only by this user. NTFS under Git Bash has no such mode.
+private_dir() { if command -v cygpath >/dev/null; then mkdir -p -- "$1"; else mkdir -m 700 -- "$1"; fi; }
+
+# remove_sandbox <dir>: remove it once the core it ran has let go: `herdr-core server stop` can
+# return while the server still writes its state there. Warns instead of failing after 15 s.
+remove_sandbox() {
+  local deadline=$((SECONDS + 15))
+  until rm -rf -- "$1" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      annotate warning '' "could not remove the sandbox $1: $(rm -rf -- "$1" 2>&1 | head -n 3)"
+      return 0
+    fi
+    sleep 0.5
+  done
+}

@@ -52,10 +52,10 @@ cleanup() {
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
   [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
   wait 2>/dev/null || true
-  rm -rf -- "$sandbox"
+  remove_sandbox "$sandbox"
 }
 trap cleanup EXIT
-mkdir -m 700 "$sandbox/run"
+private_dir "$sandbox/run"
 
 # Personal mods and layouts go in before the first start, as a person would install them.
 shopt -s nullglob

@@ -17,7 +17,8 @@
 ## Run the checks locally
 
 The scripts need Bash, `curl`, `jq` and Node.js (current LTS). The Herdr scripts run on Linux
-x86_64; the workflow lint needs ShellCheck. Downloads go to `.build/` (ignored by Git); nothing is
+x86_64, macOS on Apple silicon and Windows x86_64 (Git Bash, with `unzip`); the workflow lint needs
+ShellCheck and runs on Linux. Downloads go to `.build/` (ignored by Git); nothing is
 installed system-wide and nothing needs root.
 
 ```sh
@@ -31,8 +32,9 @@ scripts/herdr-check.sh "$bin/herdr-app"           # herdr-app check on each mod
 scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
 ```
 
-`herdr-smoke.sh` needs `Xvfb`, a Vulkan driver (Mesa `mesa-vulkan-drivers` provides a software
-one), `git` and Node.js. It checks that the mods and layouts load without errors, opens spaces on
+`herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
+`mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
+desktop. It checks that the mods and layouts load without errors, opens spaces on
 throwaway Git checkouts, shows `main-grouped` without and with a groups file, and checks the grouped
 order. Its screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that
 `preview.png` to the repository root when the sidebar's look changes. Both Herdr scripts use a throwaway
@@ -41,9 +43,12 @@ home, so they never touch your own Herdr setup.
 ## Herdr versions
 
 Mods are tested against the release pinned in `.herdr-version`; CI runs that version on every pull
-request. A weekly job also runs the latest release and opens an issue when it breaks. To move to a
-newer release, replace the pin with the output of `scripts/herdr-install.sh pin`, run the checks,
-and say in the pull request what changed upstream.
+request. Weekly jobs also run the latest release on Linux and the pinned release on macOS and
+Windows (`.github/workflows/cross-os.yml`, also runnable by hand), and open an issue when they break.
+`.herdr-version` pins each component's linux-x86_64 archive in its third column and the other
+targets' archives as `<target>=<sha256>` columns. To move to a newer release, replace the pins with
+the output of `scripts/herdr-install.sh pin`, run the checks, and say in the pull request what
+changed upstream.
 
 ## Pull requests
 

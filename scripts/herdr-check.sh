@@ -31,10 +31,10 @@ unset DISPLAY WAYLAND_DISPLAY
 # server inside the sandbox, and the stop below can reach only that one.
 cleanup() {
   if command -v herdr-core >/dev/null; then with_timeout 20 herdr-core server stop >/dev/null 2>&1 || true; fi
-  rm -rf -- "$sandbox"
+  remove_sandbox "$sandbox"
 }
 trap cleanup EXIT
-mkdir -m 700 "$sandbox/run"
+private_dir "$sandbox/run"
 
 failures=0
 fail() { annotate error "$1" "$2"; failures=$((failures + 1)); }
