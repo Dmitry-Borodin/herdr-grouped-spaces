@@ -101,11 +101,14 @@ worktrees, so the numbered space shortcuts, next and previous space and other co
 follow the sidebar. It saves a machine's order only while it has that machine's file and git has
 really answered for every space's current folder there; until then it draws the groups from what
 it last knew and saves nothing, and if git never answers for a space, the `i` note says that
-machine's groups are shown but not saved. A space at its machine's home needs no answer. Two
-screens that disagree (one has an older file) stop after three attempts each until a file, space,
-folder or repository changes. Fold state is kept per screen and is not shared. A space can be dragged only among the
+machine's groups are shown but not saved. A space at its machine's home needs no answer. If the
+order does not stick (two screens disagree because one has an older file, or writes fail), a
+screen sends at most three orders plus five retries of one that did not land, then one attempt a
+minute until a file, space, folder or repository changes or the machine reconnects; the `i` note
+then says "order not saved: another screen disagrees or writes fail". Retries are counted only
+while the machine is connected, so an outage does not use them up. Fold state is kept per screen and is not shared. A space can be dragged only among the
 spaces of its own group and kind (main checkout, other repos, other worktrees), since any other
-drop would be put back; while a machine's order is not saved, its spaces cannot be dragged.
+drop would be put back; while git has not answered for a machine's spaces, they cannot be dragged.
 
 ## Errors
 
