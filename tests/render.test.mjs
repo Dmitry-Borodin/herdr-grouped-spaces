@@ -494,26 +494,59 @@ test("an outage: writes lost for 10 s while the machine is away, then the order 
   assert.equal(noteText(view.render()), null);
 }));
 
-test("writes that never land: a bounded burst, then one send a minute, and the note says so", () => withClock(async () => {
+test("writes that never land: a bounded burst, one send a minute for five minutes, then none until a reconnect; the note stays up", () => withClock(async () => {
   const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
   const sendsBetween = (from, to) => sends.filter((t) => t >= from && t < to).length;
   const sends = [];
+  const NOTE = /This computer: order not saved: another screen disagrees or writes fail\./;
+  let firstNote = null, gaps = 0;
   const start = clock.now;
-  for (let t = 0; t < 300000; t += 500) {
-    env.runs.length = 0;
-    view.render(); // the core loses every write: no flush
-    if (moveCount()) sends.push(clock.now - start);
-    clock.now += 500;
-  }
+  const step = (until) => {
+    for (; clock.now - start < until; clock.now += 500) {
+      env.runs.length = 0;
+      const tree = view.render(); // the core loses every write: no flush
+      if (moveCount()) sends.push(clock.now - start);
+      // Once shown, the note stays on every render, also on the one that sends a backoff batch.
+      const shown = NOTE.test(noteText(tree) ?? "");
+      if (shown && firstNote === null) firstNote = clock.now - start;
+      else if (!shown && firstNote !== null) gaps++;
+    }
+  };
+  step(10 * 60000);
   assert.equal(sendsBetween(0, 60000), 1 + 5, "the batch and its five retries");
-  for (let minute = 1; minute < 5; minute++) assert.equal(sendsBetween(minute * 60000, (minute + 1) * 60000), 1, `minute ${minute}`);
-  assert.match(noteText(view.render()), /This computer: order not saved: another screen disagrees or writes fail\./);
+  for (let minute = 1; minute <= 5; minute++) assert.equal(sendsBetween(minute * 60000, (minute + 1) * 60000), 1, `minute ${minute}`);
+  assert.equal(sendsBetween(6 * 60000, 10 * 60000), 0, "stopped after five rounds");
+  assert.ok(firstNote !== null && firstNote < 60000, `note from ${firstNote} ms`);
+  assert.equal(gaps, 0, "renders without the note after it first showed");
+  assert.match(noteText(view.render()), /Stopped trying until the file, the spaces or the connection change\./);
   // Drag still works there: only an unsettled machine has its drags turned off.
   const items = list(view.render());
   view.pressed = "a";
   handlers(findById(items[1], "space-g")).on_mouse_move({}, { notify() {} });
   assert.equal(view.over, null, "another group");
   assert.equal(view.groupHeld.size, 0);
+  // The machine reconnects: it tries again, and the order lands.
+  env.machines = [{ name: null, layout: "unavailable" }];
+  view.render();
+  env.machines = [{ name: null, layout: "ready" }];
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0, "sends again after a reconnect");
+  flush();
+  view.render();
+  assert.deepEqual(order(), sevenOrder);
+  assert.equal(noteText(view.render()), null, "the note goes once the order lands");
+}));
+
+test("two screens that disagree for good stop after five backoff rounds, and start again when the file changes", () => withClock(async () => {
+  const run = await twoScreens({ rounds: 30 });
+  for (let i = 0; i < 6 * 40; i++) await run.round(); // six minutes of 1.5 s rounds
+  const stopped = run.batches();
+  for (let i = 0; i < 4 * 40; i++) await run.round();
+  assert.equal(run.batches() - stopped, 0, "no sends after five rounds a minute apart");
+  await run.fixFile();
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
 }));
 
 test("a space at its machine's home (empty place) does not keep the machine from saving", async () => {
