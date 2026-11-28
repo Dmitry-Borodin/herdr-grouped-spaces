@@ -26,7 +26,9 @@ xvfb_pid='' app_pid=''
 export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
 export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
 export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
-export PATH="$bin:$PATH"
+# Only the binaries under test and system tools: the app must not fall back to another installed
+# herdr-core.
+export PATH="$bin:/usr/bin:/bin"
 unset WAYLAND_DISPLAY
 # Set only after the sandbox environment is exported, so the stop below can only reach the core
 # this run started inside the sandbox, never the developer's own.
@@ -61,25 +63,36 @@ export DISPLAY
 "$app" >"$out/herdr-app.log" 2>&1 &
 app_pid=$!
 
-# Every call to the running window is bounded, so a hung app or core fails fast.
-status_json() { timeout 20 "$app" status 2>>"$out/status.log"; }
+# Every call to the running window is bounded, and every wait has a deadline, so a hung app or a
+# missing core fails within about a minute with the diagnostics below.
+# status_json [deadline]: one status call, cut short at the deadline (in $SECONDS) if one is given.
+status_json() {
+  local limit=20
+  if [ -n "${1:-}" ] && [ $(($1 - SECONDS)) -lt "$limit" ]; then limit=$(($1 - SECONDS)); fi
+  [ "$limit" -gt 0 ] || return 1
+  timeout "$limit" "$app" status 2>>"$out/status.log"
+}
 
-for _ in $(seq 60); do
-  status_json >"$sandbox/status.json" && break
+deadline=$((SECONDS + 60))
+until status_json "$deadline" >"$sandbox/status.json"; do
   kill -0 "$app_pid" 2>/dev/null || { cat "$out/herdr-app.log" >&2; die 'herdr-app exited during start'; }
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    cat "$out/herdr-app.log" "$out/status.log" >&2
+    die 'herdr-app window did not answer status within 60 s'
+  fi
   sleep 1
 done
-[ -s "$sandbox/status.json" ] || { cat "$out/herdr-app.log" >&2; die 'herdr-app window did not answer status'; }
 
 failures=0
 # verify <layout name>: wait until it shows, let mods settle, then require no reported errors.
 verify() {
-  local name="$1" shown=''
+  local name="$1" shown='' deadline=$((SECONDS + 30))
   group "layout $name"
-  for _ in $(seq 30); do
-    status_json >"$sandbox/status.json" || true
+  while :; do
+    status_json "$deadline" >"$sandbox/status.json" || true
     shown="$(jq -r '.layout // empty' "$sandbox/status.json" 2>/dev/null || true)"
     [ "$shown" = "$name" ] && break
+    [ "$SECONDS" -lt "$deadline" ] || break
     sleep 1
   done
   sleep 3 # async mod work (timers, first data) reports errors shortly after the first frame

@@ -5,8 +5,8 @@
 #
 #   herdr-check.sh [path/to/herdr-app]    default: herdr-app on PATH
 #
-# Put herdr-core on PATH too (the directory printed by herdr-install.sh holds both) so mods that
-# call hc behave as in the app; the server they start stays inside a throwaway home.
+# herdr-core is taken only from the herdr-app directory (herdr-install.sh puts both there), so mods
+# that call hc behave as in the app; the server they start stays inside a throwaway home.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="${1:-herdr-app}"
@@ -17,6 +17,10 @@ cd "$ROOT"
 command -v jq >/dev/null || die 'requires jq'
 app="$(command -v "$app")" || die "herdr-app not found; run scripts/herdr-install.sh install pinned DIR"
 printf 'Using %s\n' "$("$app" --version)"
+# Only the app's own directory (herdr-install.sh puts herdr-core beside it) and system tools, so a
+# mod that calls hc cannot reach another installed herdr-core.
+PATH="$(dirname -- "$app"):/usr/bin:/bin"
+export PATH
 
 # The check runs the mod for real (a mod may call hc), so give it a throwaway home instead of the
 # developer's own Herdr setup.

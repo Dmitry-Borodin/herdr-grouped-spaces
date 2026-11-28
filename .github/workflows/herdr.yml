@@ -34,7 +34,7 @@ jobs:
           "$bin/herdr-app" --version
           "$bin/herdr-core" --version
       - name: herdr-app check each mod
-        run: scripts/herdr-check.sh
+        run: scripts/herdr-check.sh "$HERDR_BIN/herdr-app"
       - name: Install virtual display and software Vulkan
         run: |
           sudo apt-get update -qq

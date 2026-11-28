@@ -20,7 +20,7 @@ scripts/lint-workflows.sh            # actionlint, zizmor (offline unless GH_TOK
 scripts/scan-secrets.sh              # gitleaks over history and working tree
 
 bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
-PATH="$bin:$PATH" scripts/herdr-check.sh          # herdr-app check on each mod
+scripts/herdr-check.sh "$bin/herdr-app"           # herdr-app check on each mod
 scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
 ```
 
