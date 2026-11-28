@@ -52,11 +52,22 @@ mv -- "$staging" "base/$new"
 trap 'status=$?; [ "$status" -eq 0 ] || printf "rebase-herdr.sh: stopped; remove base/%s and restore the files above (git checkout -- mods layouts .herdr-version README.md) before a rerun\n" "$new" >&2' EXIT
 printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "$new"
 
-# Pin the release CI tests with: the app line from the upstream manifest; core stays unless the
-# new app needs a newer one.
-sha="$(fetch "https://releases.herdr.dev/app/$new/manifest.json" | jq -er '.targets["linux-x86_64"].sha256')"
-core_min="$(fetch "https://releases.herdr.dev/app/$new/manifest.json" | jq -r '.core_min // "0"')"
-awk -v v="$new" -v s="$sha" '$1 == "app" { $0 = "app " v " " s } { print }' .herdr-version >.herdr-version.tmp
+# Pin the release CI tests with: the app line from the upstream manifest, for linux-x86_64 and every
+# other target the old line pinned (<target>=<sha256>); core stays unless the new app needs a newer one.
+manifest="$(fetch "https://releases.herdr.dev/app/$new/manifest.json")"
+sha="$(jq -er '.targets["linux-x86_64"].sha256' <<<"$manifest")"
+[[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "app $new linux-x86_64: unexpected SHA-256 '$sha'"
+line="app $new $sha"
+while read -r target; do
+  if sha="$(jq -er --arg t "$target" '.targets[$t].sha256' <<<"$manifest")"; then
+    [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || die "app $new $target: unexpected SHA-256 '$sha'"
+    line="$line $target=$sha"
+  else
+    annotate warning .herdr-version "app $new has no $target build; its pin is dropped"
+  fi
+done < <(awk '$1 == "app" { for (i = 4; i <= NF; i++) { split($i, kv, "="); print kv[1] } }' .herdr-version)
+core_min="$(jq -r '.core_min // "0"' <<<"$manifest")"
+awk -v line="$line" '$1 == "app" { $0 = line } { print }' .herdr-version >.herdr-version.tmp
 mv -- .herdr-version.tmp .herdr-version
 core="$(awk '$1 == "core" { print $2 }' .herdr-version)"
 if [ "$(printf '%s\n%s\n' "$core_min" "$core" | sort -V | head -n1)" != "$core_min" ]; then

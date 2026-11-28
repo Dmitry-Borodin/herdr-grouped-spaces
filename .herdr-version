@@ -1,6 +1,8 @@
 # Herdr release the mods in this repository are tested against (CI channel "pinned").
-# Format: <component> <version> <sha256 of the linux-x86_64 archive>
+# Format: <component> <version> <sha256 of the linux-x86_64 archive> [<target>=<sha256> ...]
+# The optional <target>=<sha256> columns pin the same version's archives for other targets
+# (macos-aarch64, windows-x86_64), used by the periodic cross-OS run.
 # Values come from https://releases.herdr.dev/<component>/<version>/manifest.json.
 # Print a pin for the current upstream release with: scripts/herdr-install.sh pin
-app 0.1.18 8a11edd79dd40b349f7286cf51910b62e21136daf8f03005a9fd2c4dc5830f83
-core 0.1.22 3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df
+app 0.1.18 8a11edd79dd40b349f7286cf51910b62e21136daf8f03005a9fd2c4dc5830f83 macos-aarch64=fd646b4a6db2c3e9b4700be7d10153440cb799c960b082d4ab60a5fd63f9372a windows-x86_64=e6e78e1bec1f47bd0d94dbc872a5670f4ac9c8f6740210b62365ab8b28f897c1
+core 0.1.22 3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df macos-aarch64=90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e windows-x86_64=37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9

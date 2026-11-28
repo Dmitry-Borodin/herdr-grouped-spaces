@@ -12,7 +12,9 @@ if [ -f package.json ] && [ ! -d node_modules ]; then
 fi
 # Node's default test patterns plus every script under tests/ (except tests/**/fixtures/), passed
 # as explicit files so the set is the same on every Node version.
-mapfile -t tests < <(find . \( -name node_modules -o -name .git -o -name .build -o -path './tests/fixtures' -o -path './tests/*/fixtures' \) -prune \
+# A read loop, not mapfile: macOS ships Bash 3.2.
+tests=()
+while IFS= read -r file; do tests+=("$file"); done < <(find . \( -name node_modules -o -name .git -o -name .build -o -path './tests/fixtures' -o -path './tests/*/fixtures' \) -prune \
   -o -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) \
   \( -name '*.test.*' -o -name '*-test.*' -o -name '*_test.*' -o -name 'test-*.*' -o -name 'test.*' \
      -o -path '*/test/*' -o -path './tests/*' \) -print | LC_ALL=C sort)

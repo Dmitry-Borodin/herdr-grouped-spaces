@@ -1,0 +1,90 @@
+name: Cross-OS
+
+# Weekly, and on demand: the Node tests, the mod lint and `herdr-app check` on GitHub-hosted macOS
+# and Windows runners, with the official Herdr builds for that OS at the versions pinned in
+# .herdr-version, plus the real window where the runner can show one. Never runs on pull requests,
+# so it cannot block them. A scheduled run that does not succeed (failed, cancelled or timed out)
+# opens or comments on an issue.
+on:
+  schedule:
+    - cron: '43 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-os
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Herdr ships macOS builds for Apple silicon only, so there is no Intel (macos-13) job.
+          - { name: macOS (Apple silicon), runner: macos-latest }
+          - { name: Windows (x86_64), runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: node --test
+        run: scripts/run-tests.sh
+      - name: Mod lint (pristine base, generated layout, least privilege, change markers)
+        run: node scripts/lint.mjs
+      - name: Install Herdr (pinned)
+        run: |
+          bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
+          bin="$(cd "$bin" && pwd)"
+          printf 'HERDR_BIN=%s\n' "$bin" >>"$GITHUB_ENV"
+          "$bin/herdr-app" --version
+          "$bin/herdr-core" --version
+      - name: herdr-app check each mod
+        run: scripts/herdr-check.sh "$HERDR_BIN/herdr-app"
+      - name: Open the Herdr window with each layout
+        run: scripts/herdr-smoke.sh "$HERDR_BIN" .build/herdr-smoke
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cross-os-${{ matrix.runner }}-${{ github.run_attempt }}
+          path: .build/herdr-smoke/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  alert:
+    name: Report cross-OS breakage
+    needs: check
+    if: always() && needs.check.result != 'success' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the breakage issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.check.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='Mods fail on macOS or Windows'
+          body="The weekly cross-OS run against the pinned Herdr release did not succeed ($RESULT): $RUN_URL"
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\"))[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

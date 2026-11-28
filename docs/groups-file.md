@@ -67,7 +67,11 @@ A group:
 | `spaces` | one of these two | Space ids, at most 500, as that machine knows them (`herdr-app ls` lists them). For a remote machine, the id with or without the `<machine>/` prefix Herdr shows. |
 
 Every group needs at least one entry in `folders` or `spaces`. Trailing slashes in paths are
-ignored. Unknown fields are ignored at every level; names starting with `x-` are reserved for
+ignored.
+
+**Windows:** spaces there have folders like `C:\work\acme`, which no POSIX path in `folders` or
+`main` can match. A file on a Windows machine lists its spaces by id in `spaces`; without `main`,
+a group keeps its spaces' previous order within each kind (repos and folders, then worktrees). Unknown fields are ignored at every level; names starting with `x-` are reserved for
 producers' own data.
 
 ## Which group a space joins
