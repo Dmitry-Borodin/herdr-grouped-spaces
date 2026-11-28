@@ -2,7 +2,8 @@
 # Open the real Herdr window on a virtual X display with a throwaway home holding this
 # repository's mods/ and layouts/, switch to each repository layout and fail if Herdr reports
 # errors from files or mods. Saves a screenshot per layout. Needs Xvfb and a software Vulkan
-# driver (Mesa lavapipe), herdr-app and herdr-core.
+# driver (Mesa lavapipe), herdr-app and herdr-core. It proves that the mods and layouts load
+# without errors; it does not check what they show.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -16,14 +17,21 @@ app="$bin/herdr-app"
 if [ ! -x "$app" ] || [ ! -x "$bin/herdr-core" ]; then die "herdr-app and herdr-core expected in $bin"; fi
 command -v Xvfb >/dev/null || die 'requires Xvfb'
 command -v jq >/dev/null || die 'requires jq'
+command -v timeout >/dev/null || die 'requires timeout'
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
 sandbox="$(mktemp -d)"
 xvfb_pid='' app_pid=''
+export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
+export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
+export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
+export PATH="$bin:$PATH"
+unset WAYLAND_DISPLAY
+# Set only after the sandbox environment is exported, so the stop below can only reach the core
+# this run started inside the sandbox, never the developer's own.
 cleanup() {
-  # Stop the core this run started (it lives in the sandbox runtime dir), then the window.
-  "$bin/herdr-core" server stop >/dev/null 2>&1 || true
+  timeout 20 "$bin/herdr-core" server stop >/dev/null 2>&1 || true
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
   [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -31,11 +39,6 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -m 700 "$sandbox/run"
-export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
-export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
-export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
-export PATH="$bin:$PATH"
-unset WAYLAND_DISPLAY
 
 # Personal mods and layouts go in before the first start, as a person would install them.
 shopt -s nullglob
@@ -43,7 +46,7 @@ mkdir -p "$HERDR_APP_HOME/mods" "$HERDR_APP_HOME/layouts"
 mods=("$ROOT"/mods/*/)
 layouts=("$ROOT"/layouts/*.json)
 for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
-for file in "$ROOT"/layouts/*; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
+for file in "${layouts[@]}"; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
 if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
   annotate notice '' 'No mods/ or layouts/ yet; only checking that the shipped Herdr window opens.'
 fi
@@ -58,7 +61,8 @@ export DISPLAY
 "$app" >"$out/herdr-app.log" 2>&1 &
 app_pid=$!
 
-status_json() { "$app" status 2>>"$out/status.log"; }
+# Every call to the running window is bounded, so a hung app or core fails fast.
+status_json() { timeout 20 "$app" status 2>>"$out/status.log"; }
 
 for _ in $(seq 60); do
   status_json >"$sandbox/status.json" && break
@@ -80,14 +84,18 @@ verify() {
   done
   sleep 3 # async mod work (timers, first data) reports errors shortly after the first frame
   status_json >"$sandbox/status.json" || true
+  shown="$(jq -r '.layout // empty' "$sandbox/status.json" 2>/dev/null || true)"
   cp -- "$sandbox/status.json" "$out/status-$name.json"
   cat "$sandbox/status.json"
-  "$app" shot "$out/shot-$name.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
+  timeout 20 "$app" shot "$out/shot-$name.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
   endgroup
   if [ "$shown" != "$name" ]; then
     annotate error "layouts/$name.json" "Herdr did not show layout $name (shows '${shown:-nothing}')"
     failures=$((failures + 1))
-  elif ! jq -e '(.errors // []) | length == 0' "$sandbox/status.json" >/dev/null; then
+  elif ! jq -e '.errors | type == "array"' "$sandbox/status.json" >/dev/null 2>&1; then
+    annotate error "layouts/$name.json" "Herdr status for layout $name has no errors list; cannot confirm it loaded cleanly"
+    failures=$((failures + 1))
+  elif ! jq -e '.errors | length == 0' "$sandbox/status.json" >/dev/null; then
     annotate error "layouts/$name.json" "Herdr reports errors with layout $name: $(jq -c '.errors' "$sandbox/status.json")"
     failures=$((failures + 1))
   fi
@@ -96,7 +104,7 @@ verify() {
 verify main
 for file in "${layouts[@]}"; do
   name="$(basename -- "$file" .json)"
-  result="$("$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
+  result="$(timeout 20 "$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
     annotate error "layouts/$name.json" "layout.switch $name failed: $result"
     failures=$((failures + 1))
     continue
@@ -109,18 +117,16 @@ for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do
   failures=$((failures + 1))
 done
 
-# Errors thrown later from mod timers and async work reach only the log, not status.
+# Errors thrown later from mod timers and async work reach only the log, not status. Any ERROR
+# line fails the run unless it is listed here as known harmless on a virtual display.
+log_allowlist='Found no xinput mouse pointers'
 sed 's/\x1b\[[0-9;]*m//g' "$out/herdr-app.log" >"$sandbox/app.log"
-mod_errors="$(grep -E ' ERROR +(gpui_shell::engine::quickjs|herdr_app::mods)' "$sandbox/app.log" | sort -u -k3 | head -n 20 || true)"
-if [ -n "$mod_errors" ]; then
-  annotate error '' "Mod script errors in the Herdr log: $(printf '%s' "$mod_errors" | tr '\n' ' ')"
+log_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vF "$log_allowlist" | sort -u -k3 | head -n 20 || true)"
+if [ -n "$log_errors" ]; then
+  annotate error '' "Errors in the Herdr log: $(printf '%s' "$log_errors" | tr '\n' ' ')"
   failures=$((failures + 1))
-fi
-other_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vE 'gpui_shell::engine::quickjs|herdr_app::mods|Found no xinput mouse pointers' | head -n 20 || true)"
-if [ -n "$other_errors" ]; then
-  annotate warning '' "Other errors in the Herdr log: $(printf '%s' "$other_errors" | tr '\n' ' ')"
 fi
 
 [ "$failures" -eq 0 ] || die "$failures problem(s) found; screenshots and logs in $out"
-printf 'Herdr window smoke test passed (%d layout(s), %d mod(s)); screenshots in %s\n' \
+printf 'Herdr window loaded without errors (%d layout(s), %d mod(s)); screenshots in %s\n' \
   "${#layouts[@]}" "${#mods[@]}" "$out"

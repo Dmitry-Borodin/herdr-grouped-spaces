@@ -152,8 +152,8 @@ The mod follows Herdr releases:
   supported Herdr version. The grouping logic lives in one helper module on top of that base.
 - A 3-way merge script moves the mod to a new Herdr version: the old pristine base, the new
   pristine base and this mod's version.
-- Weekly CI checks the mod against the latest Herdr release, so upstream changes show up as a
-  failed run rather than a broken sidebar.
+- Weekly CI loads the mod in the latest Herdr release, so upstream changes that make it fail to
+  load show up as a failed run. CI does not yet check what the sidebar shows.
 
 ## Contributing
 

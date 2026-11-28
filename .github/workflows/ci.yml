@@ -24,6 +24,9 @@ jobs:
         with:
           persist-credentials: false
       - name: actionlint, zizmor and ShellCheck
+        env:
+          # Lets zizmor run its online audits (impostor commits, known-vulnerable actions).
+          GH_TOKEN: ${{ github.token }}
         run: scripts/lint-workflows.sh
 
   secrets:

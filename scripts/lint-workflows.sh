@@ -13,6 +13,13 @@ zizmor="$(scripts/pinned-tool.sh zizmor)"
 shopt -s nullglob
 status=0
 "$actionlint" -color .github/workflows/*.yml || status=$?
-"$zizmor" --offline --no-progress --config .github/zizmor.yml .github/workflows || status=$?
+# Online audits (impostor commits, known-vulnerable actions) need a token; without one, as in
+# most local runs, zizmor runs offline.
+if [ -n "${GH_TOKEN:-}" ]; then
+  "$zizmor" --no-progress .github/workflows || status=$?
+else
+  printf 'GH_TOKEN not set; running zizmor offline\n' >&2
+  "$zizmor" --offline --no-progress .github/workflows || status=$?
+fi
 shellcheck -x scripts/*.sh || status=$?
 exit "$status"

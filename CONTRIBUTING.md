@@ -4,7 +4,8 @@
 
 - `mods/<name>/`: one Herdr mod per folder, with `mod.json` and `main.js`.
 - `layouts/<name>.json`: layouts that use the mods.
-- Tests: `*.test.js` / `*.test.mjs` files (or files under `test/`) for the Node.js built-in runner.
+- Tests: scripts under `tests/` (fixtures in `tests/**/fixtures/` are skipped) and `*.test.js` /
+  `*.test.mjs` files anywhere, run with the Node.js built-in runner.
 - `.herdr-version`: the Herdr release the mods are tested against.
 
 ## Run the checks locally
@@ -15,16 +16,17 @@ installed system-wide and nothing needs root.
 
 ```sh
 scripts/run-tests.sh                 # node --test
-scripts/lint-workflows.sh            # actionlint, zizmor and ShellCheck
+scripts/lint-workflows.sh            # actionlint, zizmor (offline unless GH_TOKEN is set), ShellCheck
 scripts/scan-secrets.sh              # gitleaks over history and working tree
 
 bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
 PATH="$bin:$PATH" scripts/herdr-check.sh          # herdr-app check on each mod
-scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout shown
+scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
 ```
 
 `herdr-smoke.sh` needs `Xvfb` and a Vulkan driver (Mesa `mesa-vulkan-drivers` provides a software
-one). Its screenshots and logs land in `.build/herdr-smoke/`. Both Herdr scripts use a throwaway
+one). It shows that the mods and layouts load without errors; it does not check what they draw,
+so look at the screenshots and logs it saves in `.build/herdr-smoke/`. Both Herdr scripts use a throwaway
 home, so they never touch your own Herdr setup.
 
 ## Herdr versions
