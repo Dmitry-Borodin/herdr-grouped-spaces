@@ -36,7 +36,7 @@ scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each la
 `mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
 desktop. It checks that the mods and layouts load without errors, opens spaces on
 throwaway Git checkouts, shows `main-grouped` without and with a groups file, and checks the grouped
-order. Its screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that
+order (on Windows only the flat one: the groups file holds POSIX paths). Its screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that
 `preview.png` to the repository root when the sidebar's look changes. Both Herdr scripts use a throwaway
 home, so they never touch your own Herdr setup.
 

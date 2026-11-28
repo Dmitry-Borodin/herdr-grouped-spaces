@@ -98,7 +98,8 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   `scripts/rebase-herdr.sh <version>` (3-way merge against the pristine bases), never by editing
   the old copy by hand.
 - Limits: 256 KiB file, 200 groups, 64 folders and 500 ids per group. Groups without spaces are
-  hidden. Windows is untested.
+  hidden. On Windows the mod loads and the flat sidebar works (checked weekly), but the groups
+  file holds POSIX paths, so its `folders` and `main` cannot match Windows spaces.
 
 ## Done when
 
