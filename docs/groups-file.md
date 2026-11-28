@@ -1,0 +1,134 @@
+# The groups file (schema 1)
+
+The groups file is Grouped Spaces' public contract: any tool, script or person may write it, and
+the mod only reads it. This page is the whole format. A [JSON Schema](groups.schema.json) describes
+the same rules for editors and validators.
+
+## Where it lives
+
+```
+$HOME/.config/herdr-grouped-spaces/groups.json
+```
+
+There is one file **per machine**, on the machine that owns the spaces: this computer's file groups
+this computer's spaces, and a remote machine's file (connected with `hc machine add`) groups the
+spaces on that machine. The path is always under `$HOME/.config`; `XDG_CONFIG_HOME` is ignored,
+because the mod reads remote files without running programs there and so cannot ask for it.
+
+The mod reads the file:
+
+- when the window opens and whenever a layout switch starts the sidebar;
+- when that machine's list of spaces or their folders change (at most every 5 seconds);
+- when the machine's connection becomes ready again;
+- every 60 seconds while the Herdr window is in front.
+
+A read that fails (the machine is unreachable, the file is over Herdr's 1 MiB read limit) keeps the
+groups from the last good read.
+
+## Example
+
+```json
+{
+  "schema": 1,
+  "generator": "my-project-tool 2.3",
+  "groups": [
+    {
+      "id": "acme",
+      "title": "Acme",
+      "color": "ansi4",
+      "main": "/srv/work/acme/src",
+      "folders": ["/srv/work/acme"],
+      "spaces": ["3f9c2a"]
+    },
+    { "id": "tools", "folders": ["/home/dev/tools"] }
+  ]
+}
+```
+
+## Fields
+
+Top level:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `schema` | yes | The integer `1`. Any other value is "unsupported" (see [Errors](#errors)). |
+| `groups` | yes | An array of groups, at most 200. The sidebar shows them in this order. |
+| `generator` | no | Free text naming the tool that wrote the file. Not used by the mod. |
+
+A group:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Unique within the file, `[A-Za-z0-9._-]{1,64}`. Also the key that remembers whether the group is folded, so keep it stable. |
+| `title` | no | What the header shows, up to 80 characters. Default: `id`. |
+| `color` | no | The header's dot: `#rrggbb`, or one of Herdr's theme color names: `ansi0` … `ansi15`, `background`, `surface`, `canvas`, `chrome`, `popover`, `raised`, `hover`, `selected`, `border`, `input`, `foreground`, `muted`, `dim`, `accent`, `accent_foreground`, `solid`, `solid_foreground`, `selection`, `working`, `blocked`, `done`, `idle`, `unknown`. Default: a dim dot. |
+| `main` | no | The project's main checkout, an absolute path. Its space comes first in the group. Default: the first entry of `folders`. |
+| `folders` | one of these two | Absolute POSIX paths (start with `/`, no `~`), at most 64. A space belongs to the group when its folder is one of them or inside one. |
+| `spaces` | one of these two | Space ids, at most 500, as that machine knows them (`herdr-app ls` lists them). For a remote machine, the id with or without the `<machine>/` prefix Herdr shows. |
+
+Every group needs at least one entry in `folders` or `spaces`. Trailing slashes in paths are
+ignored. Unknown fields are ignored at every level; names starting with `x-` are reserved for
+producers' own data.
+
+## Which group a space joins
+
+For each space, the first rule that matches wins:
+
+1. **Space id:** a group lists the space's id in `spaces`.
+2. **Folder:** the space's folder (where its terminals start) is one of a group's `folders` or
+   inside one. Paths match by whole segments: `/srv/acme` holds `/srv/acme/src` but not
+   `/srv/acme-old`. The longest matching folder wins; on a tie, the earlier group. A space with
+   an empty folder (it starts in its machine's home) never matches a folder rule; list its id.
+3. **Worktree repo:** for a linked Git worktree that rule 2 did not place, the same folder rule on
+   its repository's Git directory (`git rev-parse --git-common-dir`). A worktree checked out under
+   `~/.herdr/worktrees/` therefore joins the group of the repository it came from.
+
+Worktree spaces that the shipped sidebar nests under an open checkout always stay with that
+checkout, whatever their own folder matches.
+
+## Order in the sidebar
+
+On each machine, groups come first, in file order, each under a foldable header; groups without
+spaces are hidden. Inside a group:
+
+1. the main checkout (the space whose folder is `main`), with its worktrees under it;
+2. other repositories and folders, such as nested repos (`acme/src/private`);
+3. worktrees whose own checkout is not open.
+
+Otherwise the previous order is kept. Spaces in no group follow, in their previous order, without a
+header. The mod saves this order with Herdr's own `space.move`, as the shipped sidebar does for
+worktrees, so the numbered space shortcuts, next and previous space and other connected screens
+follow the sidebar. It saves a machine's order only while it has that machine's file and git has
+really answered for every space's current folder there; until then it draws the groups from what
+it last knew and saves nothing, and if git never answers for a space, the `i` note says that
+machine's groups are shown but not saved. A space at its machine's home needs no answer. If the
+order does not stick (two screens disagree because one has an older file, or writes fail), a
+screen sends at most three orders plus five retries of one that did not land, then one attempt a
+minute until a file, space, folder or repository changes or the machine reconnects; the `i` note
+then says "order not saved: another screen disagrees or writes fail". Retries are counted only
+while the machine is connected, so an outage does not use them up. Fold state is kept per screen and is not shared. A space can be dragged only among the
+spaces of its own group and kind (main checkout, other repos, other worktrees), since any other
+drop would be put back; while git has not answered for a machine's spaces, they cannot be dragged.
+
+## Errors
+
+The file is checked as a whole. Every problem is collected, in file order; if there is any, the
+mod ignores the file and that machine's sidebar looks exactly like Herdr's shipped one.
+
+| Status | When | What the sidebar shows |
+|---|---|---|
+| missing | No file. | No groups. A dim `i` beside the `+` explains the path, only when no machine has a usable file. |
+| invalid | Not JSON, wrong shapes, duplicate ids, over a limit. | No groups on that machine; the `i` tooltip lists the problems. |
+| unsupported | `schema` is an integer other than `1`. | No groups on that machine; the `i` tooltip names the schema. |
+
+Limits: the file is at most 256 KiB, 200 groups, 64 folders and 500 space ids per group.
+
+## Writing the file
+
+- Write atomically: write a temporary file in the same directory, then rename it over
+  `groups.json`. The directory exists for that.
+- Write only schema 1 until a later version of this page says otherwise. Additive changes (new
+  optional fields) keep schema 1; a reader that does not know a field ignores it.
+- Keep group ids and order stable: ids remember folds, and the order is what people see.
+- Prefer `folders` for projects and `spaces` for exceptions: ids change when a space is closed and
+  opened again.

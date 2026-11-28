@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// Build layouts/main-grouped.json from the pristine shipped main layout in base/<version>/:
+// the `spaces` block shows the grouped-spaces mod, and cloned_from records the source, as
+// Herdr's own layout.clone does. Everything else stays as shipped.
+//
+//   node scripts/make-layout.mjs [--check] [version]   version: default the app in .herdr-version
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+export const OUTPUT = "layouts/main-grouped.json";
+
+export function pinnedVersion() {
+  const line = readFileSync(join(root, ".herdr-version"), "utf8").split("\n").find((l) => /^app\s/.test(l));
+  if (!line) throw new Error(".herdr-version has no app line");
+  return line.split(/\s+/)[1];
+}
+
+export function makeLayout(version) {
+  const layout = JSON.parse(readFileSync(join(root, "base", version, "layouts/main.json"), "utf8"));
+  let found = 0;
+  const visit = (node) => {
+    if (node?.id === "spaces") {
+      if (node.content?.mod !== "spaces") throw new Error(`base ${version}: node "spaces" does not show the spaces mod`);
+      node.content.mod = "grouped-spaces";
+      found++;
+    }
+    for (const child of node?.children ?? []) visit(child);
+  };
+  visit(layout);
+  if (found !== 1) throw new Error(`base ${version}: expected one node "spaces", found ${found}`);
+  const { id, ...rest } = layout;
+  return JSON.stringify({ id, cloned_from: { name: "main", version }, ...rest }, null, 2) + "\n";
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const check = args[0] === "--check";
+  if (check) args.shift();
+  const text = makeLayout(args[0] ?? pinnedVersion());
+  const path = join(root, OUTPUT);
+  if (check) {
+    let current = null;
+    try { current = readFileSync(path, "utf8"); } catch {}
+    if (current !== text) {
+      console.error(`${OUTPUT} is not what scripts/make-layout.mjs builds; run node scripts/make-layout.mjs`);
+      process.exit(1);
+    }
+  } else {
+    writeFileSync(path, text);
+    console.log(`wrote ${OUTPUT}`);
+  }
+}

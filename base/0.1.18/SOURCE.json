@@ -1,0 +1,20 @@
+{
+  "repository": "https://github.com/herdrdev/herdr-app",
+  "tag": "v0.1.18",
+  "commit": "9a9ae13d998e6ed74c76e8eb13bdeb2e1420f50c",
+  "license": "Apache-2.0",
+  "files": {
+    "spaces/main.js": {
+      "upstream": "defaults/mods/spaces/main.js",
+      "sha256": "98bd516388acc79583c1dc0c9fd0a98cd354ca2d3e956102926b72add41e1540"
+    },
+    "spaces/mod.json": {
+      "upstream": "defaults/mods/spaces/mod.json",
+      "sha256": "8357ce89d375376872b6db414b9555b26936b2e9d61e44275dc2e2bfe2a5783e"
+    },
+    "layouts/main.json": {
+      "upstream": "defaults/layouts/main.json",
+      "sha256": "b4438dafcf1aa379b0d08b62a97af37b31bb63b9ff9e5537d1848a8f221bea7f"
+    }
+  }
+}
