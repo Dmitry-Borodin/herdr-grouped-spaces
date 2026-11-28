@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Open the real Herdr window on a virtual X display with a throwaway home holding this
-# repository's mods/ and layouts/, switch to each repository layout and fail if Herdr reports
-# errors from files or mods. Saves a screenshot per layout. Needs Xvfb and a software Vulkan
-# driver (Mesa lavapipe), herdr-app, herdr-core, git and Node.js.
+# Open the real Herdr window with a throwaway home holding this repository's mods/ and layouts/,
+# switch to each repository layout and fail if Herdr reports errors from files or mods. Saves a
+# screenshot per layout. Needs herdr-app, herdr-core, git, jq and Node.js; on Linux also Xvfb and a
+# software Vulkan driver (Mesa lavapipe), which give it a virtual display. On macOS and Windows the
+# window opens on the session's own desktop.
 #
 # Grouped Spaces: before the layouts are shown, spaces open on real Git checkouts in the sandbox
 # (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
 # the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
 # headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
+# On Windows only the flat part runs: the groups file holds POSIX paths (docs/groups-file.md).
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -18,30 +20,35 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib.sh"
 bin="$(cd "${1:?usage: herdr-smoke.sh BIN_DIR [OUT_DIR]}" && pwd)"
 out="${2:-$ROOT/.build/herdr-smoke}"
-app="$bin/herdr-app"
-if [ ! -x "$app" ] || [ ! -x "$bin/herdr-core" ]; then die "herdr-app and herdr-core expected in $bin"; fi
-command -v Xvfb >/dev/null || die 'requires Xvfb'
-command -v jq >/dev/null || die 'requires jq'
-command -v timeout >/dev/null || die 'requires timeout'
-command -v git >/dev/null || die 'requires git'
+os="$(uname -s)"
+exe=''
+case "$os" in MINGW* | MSYS* | CYGWIN*) os=Windows exe=.exe ;; esac
+app="$bin/herdr-app$exe"
+if [ ! -x "$app" ] || [ ! -x "$bin/herdr-core$exe" ]; then die "herdr-app and herdr-core expected in $bin"; fi
+if [ "$os" = Linux ]; then command -v Xvfb >/dev/null || die 'requires Xvfb'; fi
 # Resolved now: PATH is narrowed to the binaries under test below.
+jq_bin="$(command -v jq)" || die 'requires jq'
+git_bin="$(command -v git)" || die 'requires git'
 node="$(command -v node)" || die 'requires node'
+jq() { "$jq_bin" "$@"; }
+git() { "$git_bin" "$@"; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
-sandbox="$(mktemp -d)"
+# Without symlinks (macOS: /var is /private/var), so folders match what Herdr and git report.
+sandbox="$(cd "$(mktemp -d)" && pwd -P)"
 xvfb_pid='' app_pid=''
-export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
-export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
-export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
-# Only the binaries under test and system tools: the app must not fall back to another installed
-# herdr-core.
-export PATH="$bin:/usr/bin:/bin"
+sandbox_env "$sandbox"
+# Only the binaries under test, git (which the shipped sidebar runs) and system tools: the app
+# must not fall back to another installed herdr-core.
+PATH="$bin:$(system_path)"
+case ":$PATH:" in *":${git_bin%/*}:"*) ;; *) PATH="$PATH:${git_bin%/*}" ;; esac
+export PATH
 unset WAYLAND_DISPLAY
 # Set only after the sandbox environment is exported, so the stop below can only reach the core
 # this run started inside the sandbox, never the developer's own.
 cleanup() {
-  timeout 20 "$bin/herdr-core" server stop >/dev/null 2>&1 || true
+  with_timeout 20 "$bin/herdr-core$exe" server stop >/dev/null 2>&1 || true
   [ -z "$app_pid" ] || kill "$app_pid" 2>/dev/null || true
   [ -z "$xvfb_pid" ] || kill "$xvfb_pid" 2>/dev/null || true
   wait 2>/dev/null || true
@@ -63,12 +70,14 @@ if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
   annotate notice '' 'No mods/ or layouts/ yet; only checking that the shipped Herdr window opens.'
 fi
 
-Xvfb -displayfd 9 -screen 0 1280x800x24 -nolisten tcp 9>"$sandbox/display" >"$out/xvfb.log" 2>&1 &
-xvfb_pid=$!
-for _ in $(seq 50); do [ -s "$sandbox/display" ] && break; sleep 0.1; done
-[ -s "$sandbox/display" ] || die "Xvfb did not start (see $out/xvfb.log)"
-DISPLAY=":$(tr -d '[:space:]' <"$sandbox/display")"
-export DISPLAY
+if [ "$os" = Linux ]; then
+  Xvfb -displayfd 9 -screen 0 1280x800x24 -nolisten tcp 9>"$sandbox/display" >"$out/xvfb.log" 2>&1 &
+  xvfb_pid=$!
+  for _ in $(seq 50); do [ -s "$sandbox/display" ] && break; sleep 0.1; done
+  [ -s "$sandbox/display" ] || die "Xvfb did not start (see $out/xvfb.log)"
+  DISPLAY=":$(tr -d '[:space:]' <"$sandbox/display")"
+  export DISPLAY
+fi
 
 "$app" >"$out/herdr-app.log" 2>&1 &
 app_pid=$!
@@ -80,7 +89,7 @@ status_json() {
   local limit=20
   if [ -n "${1:-}" ] && [ $(($1 - SECONDS)) -lt "$limit" ]; then limit=$(($1 - SECONDS)); fi
   [ "$limit" -gt 0 ] || return 1
-  timeout "$limit" "$app" status 2>>"$out/status.log"
+  with_timeout "$limit" "$app" status 2>>"$out/status.log"
 }
 
 deadline=$((SECONDS + 60))
@@ -111,7 +120,7 @@ verify() {
   shown="$(jq -r '.layout // empty' "$sandbox/status.json" 2>/dev/null || true)"
   cp -- "$sandbox/status.json" "$out/status-$label.json"
   cat "$sandbox/status.json"
-  timeout 20 "$app" shot "$out/shot-$label.png" >/dev/null || annotate warning '' "no screenshot for layout $name"
+  with_timeout 20 "$app" shot "$(native_path "$out/shot-$label.png")" >/dev/null || annotate warning '' "no screenshot for layout $name"
   endgroup
   if [ "$shown" != "$name" ]; then
     annotate error "layouts/$name.json" "Herdr did not show layout $name (shows '${shown:-nothing}')"
@@ -126,7 +135,7 @@ verify() {
 }
 
 # do_cmd <command> <json args>: run a window command, print its answer.
-do_cmd() { timeout 20 "$app" 'do' "$1" "$2"; }
+do_cmd() { with_timeout 20 "$app" 'do' "$1" "$2"; }
 
 # Real checkouts for Grouped Spaces: what the shipped sidebar nests and what the groups file names.
 work="$sandbox/work"
@@ -143,7 +152,7 @@ if [ -d "$grouped_mod" ]; then
   mkdir -p "$work/notes"
   # Created out of order, so both the shipped nesting and the groups have something to do.
   new_space() { # <name> <folder>
-    do_cmd space.new "$(jq -cn --arg name "$1" --arg folder "$2" '{name: $name, folder: $folder, focus: false}')" |
+    do_cmd space.new "$(jq -cn --arg name "$1" --arg folder "$(native_path "$2")" '{name: $name, folder: $folder, focus: false}')" |
       jq -r '.space'
   }
   new_space notes "$work/notes" >/dev/null
@@ -159,7 +168,7 @@ fi
 verify main
 for file in "${layouts[@]}"; do
   name="$(basename -- "$file" .json)"
-  result="$(timeout 20 "$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
+  result="$(with_timeout 20 "$app" 'do' layout.switch "$(jq -cn --arg name "$name" '{name: $name}')" 2>&1)" || {
     annotate error "layouts/$name.json" "layout.switch $name failed: $result"
     failures=$((failures + 1))
     continue
@@ -167,7 +176,7 @@ for file in "${layouts[@]}"; do
   verify "$name"
 done
 
-space_order() { timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
+space_order() { with_timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
 
 # Group dot colors that nothing else in the window uses, so finding them proves headers are drawn.
 acme_color='#3b6fd8' website_color='#2f9e6e'
@@ -175,7 +184,7 @@ acme_color='#3b6fd8' website_color='#2f9e6e'
 header_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" count "$1" 0 70 268 310 "$acme_color" "$website_color"; }
 
 if [ -d "$grouped_mod" ]; then
-  group 'Grouped Spaces with a groups file'
+  group 'Grouped Spaces without a groups file'
   flat="$(space_order)"
   printf 'Order without a groups file: %s\n' "$flat"
   # What Herdr's own sidebar does with these spaces: worktrees under their checkout, else as made.
@@ -184,6 +193,12 @@ if [ -d "$grouped_mod" ]; then
     annotate error "$grouped_mod/main.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
     failures=$((failures + 1))
   fi
+  endgroup
+fi
+if [ -d "$grouped_mod" ] && [ "$os" = Windows ]; then
+  annotate notice '' 'Windows: the groups file names POSIX paths, so only the flat sidebar is checked here.'
+elif [ -d "$grouped_mod" ]; then
+  group 'Grouped Spaces with a groups file'
   mkdir -p "$HOME/.config/herdr-grouped-spaces"
   jq -n --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
     schema: 1, generator: "herdr-smoke",
@@ -211,7 +226,7 @@ if [ -d "$grouped_mod" ]; then
   else
     printf 'Grouped order: %s\n' "$grouped"
   fi
-  timeout 20 "$app" shot "$out/shot-main-grouped-groups.png" >/dev/null
+  with_timeout 20 "$app" shot "$(native_path "$out/shot-main-grouped-groups.png")" >/dev/null
   flat_pixels="$(header_pixels "$out/shot-main-grouped.png")"
   grouped_pixels="$(header_pixels "$out/shot-main-grouped-groups.png")"
   printf 'Group dot pixels: flat %s, grouped %s\n' "$flat_pixels" "$grouped_pixels"
@@ -236,7 +251,7 @@ done
 # Errors thrown later from mod timers and async work reach only the log, not status. Any ERROR
 # line fails the run unless it is listed here as known harmless on a virtual display.
 log_allowlist='Found no xinput mouse pointers'
-sed 's/\x1b\[[0-9;]*m//g' "$out/herdr-app.log" >"$sandbox/app.log"
+sed $'s/\x1b\\[[0-9;]*m//g' "$out/herdr-app.log" >"$sandbox/app.log"
 log_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vF "$log_allowlist" | sort -u -k3 | head -n 20 || true)"
 if [ -n "$log_errors" ]; then
   annotate error '' "Errors in the Herdr log: $(printf '%s' "$log_errors" | tr '\n' ' ')"

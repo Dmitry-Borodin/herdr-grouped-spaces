@@ -19,20 +19,18 @@ app="$(command -v "$app")" || die "herdr-app not found; run scripts/herdr-instal
 printf 'Using %s\n' "$("$app" --version)"
 # Only the app's own directory (herdr-install.sh puts herdr-core beside it) and system tools, so a
 # mod that calls hc cannot reach another installed herdr-core.
-PATH="$(dirname -- "$app"):/usr/bin:/bin"
+PATH="$(dirname -- "$app"):$(system_path)"
 export PATH
 
 # The check runs the mod for real (a mod may call hc), so give it a throwaway home instead of the
 # developer's own Herdr setup.
 sandbox="$(mktemp -d)"
-export HOME="$sandbox" HERDR_APP_HOME="$sandbox/herdr-app" XDG_RUNTIME_DIR="$sandbox/run"
-export XDG_CONFIG_HOME="$sandbox/.config" XDG_DATA_HOME="$sandbox/.local/share"
-export XDG_STATE_HOME="$sandbox/.local/state" XDG_CACHE_HOME="$sandbox/.cache"
+sandbox_env "$sandbox"
 unset DISPLAY WAYLAND_DISPLAY
 # Set only after the sandbox environment is exported: a mod that calls hc starts a herdr-core
 # server inside the sandbox, and the stop below can reach only that one.
 cleanup() {
-  if command -v herdr-core >/dev/null; then timeout 20 herdr-core server stop >/dev/null 2>&1 || true; fi
+  if command -v herdr-core >/dev/null; then with_timeout 20 herdr-core server stop >/dev/null 2>&1 || true; fi
   rm -rf -- "$sandbox"
 }
 trap cleanup EXIT
@@ -60,7 +58,7 @@ for dir in "${mods[@]}"; do
   fi
   group "herdr-app check $dir"
   status=0
-  timeout 60 "$app" check "$ROOT/$dir" || status=$?
+  with_timeout 60 "$app" check "$(native_path "$ROOT/$dir")" || status=$?
   endgroup
   [ "$status" -eq 0 ] || fail "$dir" 'herdr-app check failed (see the log above)'
 done
