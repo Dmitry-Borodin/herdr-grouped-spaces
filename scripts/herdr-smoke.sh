@@ -203,14 +203,19 @@ if [ -d "$grouped_mod" ]; then
   verify main-grouped main-grouped-groups
   # The first read and the git checks of six local repos take well under a second, but a loaded
   # runner can be slow: wait up to 15 s after the layout showed. A wrong order fails fast: any
-  # order other than the flat one that holds for 3 s is the mod's answer.
+  # order other than the flat one that holds for 3 s, and still a second later, is the mod's answer.
   expected='acme feature-x private website redesign notes'
   grouped='' last='' since=$SECONDS deadline=$((SECONDS + 15))
   while :; do
     grouped="$(space_order)"
     [ "$grouped" = "$last" ] || { last="$grouped" since=$SECONDS; }
     if [ "$grouped" = "$expected" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
-    if [ "$grouped" != "$flat" ] && [ $((SECONDS - since)) -ge 3 ]; then break; fi
+    if [ "$grouped" != "$flat" ] && [ $((SECONDS - since)) -ge 3 ]; then
+      # Not a batch caught half-applied: look once more before calling it the mod's answer.
+      sleep 1
+      grouped="$(space_order)"
+      break
+    fi
     sleep 0.5
   done
   if [ "$grouped" != "$expected" ]; then
