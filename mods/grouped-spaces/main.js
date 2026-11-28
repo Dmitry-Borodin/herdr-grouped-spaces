@@ -20,6 +20,8 @@ import { FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js
 const MAX_BATCHES = 3;
 // Repeats of a batch before it lands (the shipped retry of a lost write), per input change.
 const MAX_RETRIES = 5;
+// Past either limit, one send a minute: a lasting disagreement stays cheap, an outage heals.
+const BACKOFF = 60000;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
 function find(node, id) {
@@ -414,6 +416,7 @@ export default class Spaces extends View {
       if (drawn.length !== out.length || drawn.some((r) => !r)) return out;
       const now = Date.now();
       const held = new Set();
+      const waiting = new Set(); // held because git has not answered: no drag there
       const machinesOf = new Set(out.map((r) => machineKey(r.w.machine)));
       for (const [m, run] of Object.entries(this.groupRun)) if (!machinesOf.has(m)) delete this.groupRun[m];
       for (const m of machinesOf) {
@@ -432,29 +435,43 @@ export default class Spaces extends View {
             .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
         ]);
         const run = this.groupRun[m] ??= { inputs: null, batches: 0, retries: 0, landed: true, since: now };
-        if (run.inputs !== inputs) Object.assign(run, { inputs, batches: 0, retries: 0, landed: true, sentKey: null });
+        if (run.inputs !== inputs) Object.assign(run, { inputs, batches: 0, retries: 0, landed: true, sentKey: null, sentAt: null, capped: false });
         if (settled) run.since = now;
         run.waiting = settled ? 0 : places.filter((k) => !answered(k)).length;
         const current = [...mine].sort((a, b) => a.i - b.i).map((r) => r.w.id);
         const wanted = drawn.filter((r) => machineKey(r.w.machine) === m).map((r) => r.w.id);
         const moves = current.some((id, k) => id !== wanted[k]);
         // A new batch is one after the last one landed (this screen saw its order); until then
-        // the shipped batch retries a write that may have been lost, at most MAX_RETRIES times.
-        // A retry is counted when the shipped batch would send again: another current order, or
-        // its 1 s settle time passed.
+        // the shipped batch retries a write that may have been lost. A retry counts only when the
+        // shipped batch really sends again: the machine is ready and the order changed, or its
+        // own retry is due (orderingDue). Past MAX_BATCHES or MAX_RETRIES, one send per BACKOFF;
+        // the machine becoming ready again restarts the retries.
         const key = JSON.stringify([current, wanted]);
+        const ready = machines().some((x) => machineKey(x.name) === m && x.layout === "ready");
+        if (ready && run.ready === false) run.retries = 0;
+        run.ready = ready;
+        const send = (counter, limit) => {
+          if (run[counter] >= limit && now - (run.sentAt ?? -Infinity) < BACKOFF) {
+            run.capped = true;
+            return held.add(m);
+          }
+          run.capped = false;
+          Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
+        };
         if (!settled) held.add(m);
-        else if (!moves) run.landed = true;
+        else if (!moves) Object.assign(run, { landed: true, capped: false });
         else if (run.landed) {
-          if (run.batches >= MAX_BATCHES) held.add(m);
-          else Object.assign(run, { batches: run.batches + 1, landed: false, wanted: wanted.join("\n"), sentKey: key, sentAt: now });
-        } else if (run.sentKey !== key || now - run.sentAt >= 1000) {
-          if (run.retries >= MAX_RETRIES) held.add(m);
-          else Object.assign(run, { retries: run.retries + 1, sentKey: key, sentAt: now });
-        }
+          send("batches", MAX_BATCHES);
+          if (!held.has(m)) Object.assign(run, { landed: false, wanted: wanted.join("\n") });
+        } else if (run.capped) {
+          // Held: the shipped batch has nothing to retry; this sends once the backoff is over.
+          if (ready) send("retries", MAX_RETRIES);
+          else held.add(m);
+        } else if (ready && (run.sentKey !== key || this.orderingDue(now))) send("retries", MAX_RETRIES);
+        if (!settled) waiting.add(m);
       }
       this.groupOf = groupOf;
-      this.groupHeld = held;
+      this.groupHeld = waiting;
       if (!held.size) return drawn;
       // Held machines' rows refill their own places in their current order: no moves for them.
       const queue = {};
@@ -542,11 +559,15 @@ export default class Spaces extends View {
     // A machine whose git has not answered for a space for a minute shows its groups but saves
     // no order (so the numbered shortcuts may not follow the sidebar there).
     const now = Date.now();
-    const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000
-      && this.groupFiles[m]?.state?.status === "ok");
+    const usable = (m) => this.groupFiles[m]?.state?.status === "ok";
+    const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000 && usable(m));
+    const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.capped && !run.waiting && usable(m));
     let text;
-    if (bad.length || stuck.length) {
-      text = [...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`), ...bad.map(([m, f]) => {
+    if (bad.length || stuck.length || capped.length) {
+      text = [
+        ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
+        ...capped.map(([m]) => `${name(m)}: order not saved: another screen disagrees or writes fail.`),
+        ...bad.map(([m, f]) => {
         const shown = f.state.problems.slice(0, 12);
         if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);
         const what = f.state.status === "unsupported" ? "uses an unsupported schema" : "is not used";

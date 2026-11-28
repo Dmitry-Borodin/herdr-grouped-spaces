@@ -443,49 +443,77 @@ async function withClock(fn) {
 }
 
 for (const churn of [false, true]) {
-  test(`two screens with different files stop after 6 batches${churn ? ", even while commits change branches" : ""}, and agree once the file is read`, () => withClock(async () => {
+  test(`two screens with different files send at most 6 batches, then one a minute${churn ? ", even while commits change branches" : ""}, and agree once the file is read`, () => withClock(async () => {
     const run = await twoScreens({ rounds: 30, churn });
     const total = run.batches();
     assert.ok(total > 0 && total <= 6, `${total} batches`);
-    for (let i = 0; i < 6; i++) await run.round();
-    assert.equal(run.batches(), total, "silence after the limit");
+    // Then at most one send per screen per minute (80 rounds of 1.5 s = 2 minutes).
+    for (let i = 0; i < 80; i++) await run.round();
+    assert.ok(run.batches() - total <= 6, `${run.batches() - total} sends in 2 minutes of backoff`);
     await run.fixFile();
     assert.equal(moveCount(), 0);
     assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
   }));
 }
 
-test("two screens whose batches the core applies interleaved stop after a bounded number", () => withClock(async () => {
-  const run = await twoScreens({ rounds: 40, interleave: true });
+test("two screens whose batches the core applies interleaved send a bounded number, then one a minute", () => withClock(async () => {
+  const run = await twoScreens({ rounds: 20, interleave: true });
   const total = run.batches();
   // Per screen: 3 batches and 5 retries of a batch that did not land.
   assert.ok(total > 0 && total <= 16, `${total} batches`);
-  for (let i = 0; i < 6; i++) await run.round();
-  assert.equal(run.batches(), total, "silence after the limit");
+  for (let i = 0; i < 80; i++) await run.round();
+  assert.ok(run.batches() - total <= 6, `${run.batches() - total} sends in 2 minutes of backoff`);
   await run.fixFile();
   assert.equal(moveCount(), 0);
   assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
 }));
 
-test("a batch that never lands is retried at most 5 times until something changes", () => withClock(async () => {
-  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
-  let sends = 0;
-  for (let i = 0; i < 20; i++) {
+// Seven spaces, in the reverse of the file's order.
+const SEVEN = "abcdefg".split("").map((id) => ({ id, folder: `/p/${id}` }));
+const SEVEN_FILE = JSON.stringify({ schema: 1, groups: "gfedcba".split("").map((id) => ({ id, folders: [`/p/${id}`] })) });
+const sevenOrder = "gfedcba".split("");
+
+test("an outage: writes lost for 10 s while the machine is away, then the order is saved", () => withClock(async () => {
+  const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
+  env.machines = [{ name: null, layout: "unavailable" }];
+  for (let t = 0; t < 10000; t += 250) {
     env.runs.length = 0;
-    view.render(); // the core loses every write: no flush
-    if (moveCount()) sends++;
-    clock.now += 1500;
+    view.render(); // the core is away: every write is lost
+    clock.now += 250;
   }
-  assert.equal(sends, 1 + 5);
-  // A real change (a new file) starts over.
-  const swapped = JSON.parse(GROUPS);
-  swapped.groups.reverse();
-  env.files[LOCAL_FILE] = JSON.stringify(swapped);
-  view.checkGroups(clock.now + 60000, env.spaces, { notify() {}, spawn: (fn) => fn({ notify() {} }) });
-  await new Promise((r) => setImmediate(r));
+  env.machines = [{ name: null, layout: "ready" }];
+  for (let i = 0; i < 4; i++) {
+    view.render();
+    flush();
+    clock.now += 250;
+  }
+  assert.deepEqual(order(), sevenOrder);
   env.runs.length = 0;
   view.render();
-  assert.ok(moveCount() > 0);
+  assert.equal(moveCount(), 0);
+  assert.equal(noteText(view.render()), null);
+}));
+
+test("writes that never land: a bounded burst, then one send a minute, and the note says so", () => withClock(async () => {
+  const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
+  const sendsBetween = (from, to) => sends.filter((t) => t >= from && t < to).length;
+  const sends = [];
+  const start = clock.now;
+  for (let t = 0; t < 300000; t += 500) {
+    env.runs.length = 0;
+    view.render(); // the core loses every write: no flush
+    if (moveCount()) sends.push(clock.now - start);
+    clock.now += 500;
+  }
+  assert.equal(sendsBetween(0, 60000), 1 + 5, "the batch and its five retries");
+  for (let minute = 1; minute < 5; minute++) assert.equal(sendsBetween(minute * 60000, (minute + 1) * 60000), 1, `minute ${minute}`);
+  assert.match(noteText(view.render()), /This computer: order not saved: another screen disagrees or writes fail\./);
+  // Drag still works there: only an unsettled machine has its drags turned off.
+  const items = list(view.render());
+  view.pressed = "a";
+  handlers(findById(items[1], "space-g")).on_mouse_move({}, { notify() {} });
+  assert.equal(view.over, null, "another group");
+  assert.equal(view.groupHeld.size, 0);
 }));
 
 test("a space at its machine's home (empty place) does not keep the machine from saving", async () => {
