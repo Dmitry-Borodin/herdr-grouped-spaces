@@ -30,6 +30,7 @@ scripts/scan-secrets.sh              # gitleaks over history and working tree
 bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
 scripts/herdr-check.sh "$bin/herdr-app"           # herdr-app check on each mod
 scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
+scripts/herdr-remote-smoke.sh "$bin"              # the same window with a remote machine (Docker)
 ```
 
 `herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
@@ -38,8 +39,17 @@ desktop. It checks that the mods and layouts load without errors, opens spaces o
 checkouts, shows `main-grouped` without and with a groups file, and checks the grouped order (on
 Windows with a file that lists space ids, since its folders are POSIX paths). Its screenshots, logs
 and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that `preview.png` to the
-repository root when the sidebar's look changes. Both Herdr scripts use a throwaway home, so they
-never touch your own Herdr setup.
+repository root when the sidebar's look changes.
+
+`herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) checks the remote machine
+path: a throwaway container runs sshd (key-only, a non-root user) and the same verified
+`herdr-core`; the window adds it with `hc machine add user@127.0.0.1:<port>`, opens spaces on Git
+checkouts there and reads the groups file from the remote user's home. It checks the flat order
+without a file, the grouped order and group headers with one, the fallback and the `i` note with
+an invalid one, and that this computer stays flat; output lands in `.build/herdr-remote/`. ssh runs
+through a wrapper with the sandbox's own key, config and known_hosts.
+
+The Herdr scripts use a throwaway home, so they never touch your own Herdr setup or keys.
 
 ## Herdr versions
 
