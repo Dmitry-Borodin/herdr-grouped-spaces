@@ -190,10 +190,13 @@ test("arrange: no usable file leaves the order untouched", () => {
   }
 });
 
-test("signature: per machine, ignores order, changes with folders", () => {
+test("signature: per machine, changes with folders and with order", () => {
   const a = signature([{ id: "1", folder: "/a", machine: null }, { id: "c/2", folder: "/b", machine: "c" }]);
   const b = signature([{ id: "c/2", folder: "/b", machine: "c" }, { id: "1", folder: "/a", machine: null }]);
-  assert.deepEqual(a, b);
+  assert.deepEqual(a, b, "machines are separate");
+  const swapped = signature([{ id: "3", folder: "/c", machine: null }, { id: "1", folder: "/a", machine: null }]);
+  const straight = signature([{ id: "1", folder: "/a", machine: null }, { id: "3", folder: "/c", machine: null }]);
+  assert.notEqual(swapped[""], straight[""], "another screen's order is a reason to read again");
   assert.deepEqual(Object.keys(a).sort(), ["", "c"]);
   const moved = signature([{ id: "1", folder: "/elsewhere", machine: null }, { id: "c/2", folder: "/b", machine: "c" }]);
   assert.notEqual(moved[""], a[""]);

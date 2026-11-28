@@ -47,6 +47,7 @@ function learnGit(view, s) {
   view.git[JSON.stringify([machine, s.folder])] = s.repo ? {
     name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
   } : null;
+  view.gitKnown?.add(JSON.stringify([machine, s.folder]));
 }
 
 // Apply the space.move batch the view asked for, as the core would.
@@ -285,12 +286,25 @@ const STARTUP_FILE = JSON.stringify({ schema: 1, groups: [
   { id: "acme", folders: ["/srv/acme"] }, { id: "web", folders: ["/srv/web"] },
 ] });
 
-test("start: nothing moves before git has answered, and a worktree then joins its group in place", async () => {
+// Mount a second view (another screen) over the same env.spaces, without resetting env.
+async function mountMore(Mod, spaces, { git = true } = {}) {
+  const tasks = [];
+  const cx = { timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
+  const view = new Mod();
+  view.init({}, cx);
+  if (git) for (const s of spaces) learnGit(view, s);
+  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  await settle();
+  return { view, cx, settle };
+}
+const keyOf = (s) => JSON.stringify([s.machine ?? null, s.folder]);
+const moves = () => env.runs.filter((r) => r[0] === "space.move");
+
+test("start: nothing moves before git has answered; the worktree then joins its group in place", async () => {
   const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
   view.render();
   view.render();
   assert.equal(moveCount(), 0, "no order is persisted from incomplete git info");
-  assert.deepEqual(view.groupOf, {}, "drawn flat while waiting");
   learn([STARTUP[0]]);
   view.render();
   assert.equal(moveCount(), 0, "still waiting for the worktree's git");
@@ -301,13 +315,109 @@ test("start: nothing moves before git has answered, and a worktree then joins it
   assert.deepEqual(order(), ["acme", "fx", "web"]);
 });
 
-test("start: a space whose git never answers is grouped after the grace period", async () => {
-  const { view } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
-  view.render();
-  assert.deepEqual(view.groupOf, {});
-  for (const id of Object.keys(view.groupSeen)) view.groupSeen[id] -= 10000;
-  view.render();
-  assert.equal(view.groupOf.web.key, '[null,"web"]');
+test("not an answer: a failed check (null + unsure) or one in flight sends no moves", async () => {
+  for (const pending of ["unsure", "in flight"]) {
+    const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+    learn([STARTUP[0], STARTUP[2]]);
+    // What the shipped check leaves for the worktree's place: null, and unsure or not (in flight).
+    view.git[keyOf(STARTUP[1])] = null;
+    if (pending === "unsure") view.unsure.add(keyOf(STARTUP[1]));
+    for (let i = 0; i < 3; i++) { view.render(); flush(); }
+    assert.equal(moveCount(), 0, pending);
+    assert.deepEqual(order(), ["acme", "fx", "web"], pending);
+  }
+});
+
+test("a cd with git unanswered draws the same and moves nothing", async () => {
+  const spaces = LOCAL.map((s) => ({ ...s, tabs: [{ id: `tab-${s.id}` }] }));
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS } });
+  settleRender(view);
+  env.runs.length = 0;
+  const before = plain(view.render());
+  env.panes = [{ tab: "tab-tree", cwd: "/somewhere/else", terminal: true }];
+  const after = plain(view.render());
+  assert.deepEqual(after, before);
+  assert.equal(moveCount(), 0);
+});
+
+test("a new space leaves the headers on screen as they were", async () => {
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  settleRender(view);
+  const before = ids(list(view.render())).filter((id) => id.startsWith("group-"));
+  env.runs.length = 0;
+  env.spaces.push({ id: "new", name: "new", folder: "/wt/new", machine: null, active: false, status: null, tabs: [] });
+  view.shown.add("new");
+  const items = list(view.render());
+  assert.deepEqual(ids(items).filter((id) => id.startsWith("group-")), before);
+  assert.deepEqual(ids(items).slice(0, 5), ['group-[null,"acme"]', "space-main", "space-tree", "space-nested", "space-orphan"]);
+  assert.equal(moveCount(), 0, "the new space's git has not answered");
+});
+
+test("two screens: one that is unsure about a space sends nothing; the order is the other's", async () => {
+  const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const b = await mountMore(Grouped, LOCAL, { git: false });
+  for (const s of LOCAL.slice(1)) learnGit(b.view, s);
+  b.view.git[keyOf(LOCAL[0])] = null;
+  b.view.unsure.add(keyOf(LOCAL[0]));
+  for (let i = 0; i < 4; i++) {
+    env.runs.length = 0;
+    b.view.render();
+    assert.equal(moveCount(), 0, "B is not settled");
+    a.view.render();
+    flush();
+  }
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+});
+
+test("two screens with different files stop after a few batches, and agree once the file is read", async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+    // B read an older file (tools first) and cannot read the new one.
+    const old = JSON.parse(GROUPS);
+    old.groups.reverse();
+    const saved = env.files[LOCAL_FILE];
+    env.files[LOCAL_FILE] = JSON.stringify(old);
+    const b = await mountMore(Grouped, LOCAL);
+    env.files[LOCAL_FILE] = new Error("unreachable");
+    // Time passes, so the shipped same-order retries are due too.
+    let batches = 0;
+    const sent = [];
+    // Every change reaches both screens: each renders the same state, then the core applies
+    // whatever they sent.
+    const round = async () => {
+      for (const v of [a, b]) {
+        env.runs.length = 0;
+        v.view.render();
+        if (moveCount()) { batches++; sent.push(v === a ? "A" : "B"); }
+        flush();
+        a.view.checkGroups(clock, env.spaces, a.cx); // each screen's 250 ms timer sees the change
+      }
+      clock += 1500;
+      // B tries to read again (the order changed, so its signature did) and fails.
+      b.view.checkGroups(clock, env.spaces, b.cx);
+      await b.settle();
+    };
+    for (let i = 0; i < 15; i++) await round();
+    assert.ok(batches > 0 && batches <= 6, `${batches} batches: ${sent.join(" ")}`);
+    const counted = batches;
+    for (let i = 0; i < 5; i++) await round();
+    assert.equal(batches, counted, "silence after the limit");
+    // The read succeeds: both agree, nothing moves.
+    env.files[LOCAL_FILE] = saved;
+    clock += 120000;
+    b.view.checkGroups(clock, env.spaces, b.cx);
+    await b.settle();
+    for (let i = 0; i < 2; i++) for (const v of [a, b]) { v.view.render(); flush(); }
+    env.runs.length = 0;
+    for (const v of [a, b]) { v.view.render(); flush(); }
+    assert.equal(moveCount(), 0);
+    assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("settling: changing git and a changed file each move once, then the order holds", async () => {
@@ -337,10 +447,6 @@ test("settling: changing git and a changed file each move once, then the order h
   for (let i = 0; i < 3; i++) view.render();
   assert.equal(moveCount(), 0);
   assert.deepEqual(order(), ["tool", "main", "tree", "nested", "orphan", "notes"]);
-  // A cd into an unknown place waits for git again instead of moving rows around.
-  env.spaces.find((s) => s.id === "notes").folder = "/srv/acme/scratch";
-  view.render();
-  assert.equal(moveCount(), 0);
 });
 
 test("colors: prototype names are rejected by the file and never reach the theme", async () => {
@@ -378,4 +484,16 @@ test("a groups file read that never settles is given up after 30 s", async () =>
   await Promise.race([settle(), new Promise((r) => setTimeout(r, 50))]);
   assert.equal(view.groupFiles[""].state.status, "invalid");
   assert.equal(view.groupFiles[""].reading, false);
+});
+
+test("a space whose git never answers: groups shown, order not saved, and the note says so", async () => {
+  const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  learn([STARTUP[0], STARTUP[2]]);
+  view.render();
+  assert.equal(noteText(view.render()), null);
+  view.groupRun[""].since -= 61000;
+  const tree = view.render();
+  assert.match(noteText(tree), /^This computer: groups are shown but their order is not saved: git has not answered for 1 space\(s\)\.$/);
+  assert.ok(findById(tree, 'group-[null,"acme"]'));
+  assert.equal(moveCount(), 0);
 });

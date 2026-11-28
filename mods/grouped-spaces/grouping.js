@@ -191,12 +191,13 @@ export function arrange(rows, stateByMachine) {
   return { order, groupOf };
 }
 
-// What decides a machine's file is worth reading again: its spaces and their folders.
+// What decides a machine's file is worth reading again: its spaces, their folders and their order
+// (an order another screen wrote may come from a newer file).
 // spaces: herdr spaces() -> { machineKey: string }
 export function signature(spaces) {
   const parts = {};
   for (const s of spaces) (parts[machineKey(s.machine)] ??= []).push(`${s.id}\u0000${s.folder ?? ""}`);
   const out = {};
-  for (const [m, list] of Object.entries(parts)) out[m] = list.sort().join("\u0001");
+  for (const [m, list] of Object.entries(parts)) out[m] = list.join("\u0001");
   return out;
 }
