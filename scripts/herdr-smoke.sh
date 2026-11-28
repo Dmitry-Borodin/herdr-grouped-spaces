@@ -63,6 +63,10 @@ mods=("$ROOT"/mods/*/)
 layouts=("$ROOT"/layouts/*.json)
 for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
 for file in "${layouts[@]}"; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
+# A neutral shell prompt for the screenshots and preview.png: no user or host name of the machine
+# that runs this. Bash reads ~/.bashrc after the system file, and ~/.bash_profile as a login shell.
+for rc in .bashrc .bash_profile; do printf '%s\n' "PS1='\\w \\\$ '" >"$HOME/$rc"; done
+export SHELL=/bin/bash
 # The first-run welcome would cover the window in every screenshot; mark it as skipped.
 printf '{"frame.welcomed":"skipped"}\n' >"$HERDR_APP_HOME/shared.json"
 if [ ${#mods[@]} -eq 0 ] && [ ${#layouts[@]} -eq 0 ]; then
@@ -211,12 +215,21 @@ elif [ -d "$grouped_mod" ]; then
   do_cmd layout.switch '{"name":"main-grouped"}' >/dev/null
   endgroup
   verify main-grouped main-grouped-groups
-  # The first read and the git checks of six local repos take well under a second.
+  # The first read and the git checks of six local repos take well under a second, but a loaded
+  # runner can be slow: wait up to 15 s after the layout showed. A wrong order fails fast: any
+  # order other than the flat one that holds for 3 s, and still a second later, is the mod's answer.
   expected='acme feature-x private website redesign notes'
-  grouped='' deadline=$((SECONDS + 5))
+  grouped='' last='' since=$SECONDS deadline=$((SECONDS + 15))
   while :; do
     grouped="$(space_order)"
+    [ "$grouped" = "$last" ] || { last="$grouped" since=$SECONDS; }
     if [ "$grouped" = "$expected" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+    if [ "$grouped" != "$flat" ] && [ $((SECONDS - since)) -ge 3 ]; then
+      # Not a batch caught half-applied: look once more before calling it the mod's answer.
+      sleep 1
+      grouped="$(space_order)"
+      break
+    fi
     sleep 0.5
   done
   if [ "$grouped" != "$expected" ]; then
