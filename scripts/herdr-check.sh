@@ -14,7 +14,9 @@ cd "$ROOT"
 # shellcheck source=scripts/lib.sh
 . scripts/lib.sh
 
-command -v jq >/dev/null || die 'requires jq'
+# Resolved now: PATH is narrowed to the app's directory and system tools below.
+jq_bin="$(command -v jq)" || die 'requires jq'
+jq() { "$jq_bin" "$@"; }
 app="$(command -v "$app")" || die "herdr-app not found; run scripts/herdr-install.sh install pinned DIR"
 printf 'Using %s\n' "$("$app" --version)"
 # Only the app's own directory (herdr-install.sh puts herdr-core beside it) and system tools, so a
@@ -24,7 +26,7 @@ export PATH
 
 # The check runs the mod for real (a mod may call hc), so give it a throwaway home instead of the
 # developer's own Herdr setup.
-sandbox="$(mktemp -d)"
+sandbox="$(make_sandbox)"
 sandbox_env "$sandbox"
 unset DISPLAY WAYLAND_DISPLAY
 # Set only after the sandbox environment is exported: a mod that calls hc starts a herdr-core

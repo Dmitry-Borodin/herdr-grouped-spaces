@@ -35,8 +35,7 @@ git() { "$git_bin" "$@"; }
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
-# Without symlinks (macOS: /var is /private/var), so folders match what Herdr and git report.
-sandbox="$(cd "$(mktemp -d)" && pwd -P)"
+sandbox="$(make_sandbox)"
 xvfb_pid='' app_pid=''
 sandbox_env "$sandbox"
 # Only the binaries under test, git (which the shipped sidebar runs) and system tools: the app

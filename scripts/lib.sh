@@ -80,3 +80,12 @@ remove_sandbox() {
     sleep 0.5
   done
 }
+
+# make_sandbox: a new private directory for a throwaway Herdr home, without symlinks in its path
+# (macOS: /var is /private/var), so folders match what Herdr and git report. On macOS under /tmp:
+# $TMPDIR there is so long that herdr-core's socket path would pass the 103-byte limit.
+make_sandbox() {
+  local dir
+  if [ "$(uname -s)" = Darwin ]; then dir="$(mktemp -d /tmp/herdr.XXXXXX)"; else dir="$(mktemp -d)"; fi
+  (cd "$dir" && pwd -P)
+}
