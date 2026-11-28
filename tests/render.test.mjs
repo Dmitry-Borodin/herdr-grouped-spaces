@@ -369,55 +369,150 @@ test("two screens: one that is unsure about a space sends nothing; the order is 
   assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
 });
 
-test("two screens with different files stop after a few batches, and agree once the file is read", async () => {
-  const realNow = Date.now;
-  let clock = realNow();
-  Date.now = () => clock;
-  try {
-    const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
-    // B read an older file (tools first) and cannot read the new one.
-    const old = JSON.parse(GROUPS);
-    old.groups.reverse();
-    const saved = env.files[LOCAL_FILE];
-    env.files[LOCAL_FILE] = JSON.stringify(old);
-    const b = await mountMore(Grouped, LOCAL);
-    env.files[LOCAL_FILE] = new Error("unreachable");
-    // Time passes, so the shipped same-order retries are due too.
-    let batches = 0;
-    const sent = [];
-    // Every change reaches both screens: each renders the same state, then the core applies
-    // whatever they sent.
-    const round = async () => {
-      for (const v of [a, b]) {
+// Two screens over one env.spaces: A has the current file, B an older one (tools first) whose
+// re-reads fail. Each round both screens render the same state; `interleave` applies their batches
+// mixed (one move from each in turn, after both rendered the same state) instead of one screen's
+// after the other's, so neither may ever see its own order land. `churn` changes
+// branch and ahead/behind of every repo every few rounds, as commits and fetches do. Both
+// screens' 250 ms timers (checkGroups) run every round, and time passes, so shipped retries fire.
+async function twoScreens({ rounds, interleave = false, churn = false }) {
+  const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const old = JSON.parse(GROUPS);
+  old.groups.reverse();
+  const saved = env.files[LOCAL_FILE];
+  env.files[LOCAL_FILE] = JSON.stringify(old);
+  const b = await mountMore(Grouped, LOCAL);
+  env.files[LOCAL_FILE] = new Error("unreachable");
+  const views = [a, b];
+  let batches = 0, n = 0;
+  const apply = (lists) => {
+    const merged = [];
+    if (interleave) for (let k = 0; k < Math.max(...lists.map((l) => l.length)); k++) for (const l of lists) if (l[k]) merged.push(l[k]);
+    else merged.push(...lists.flat());
+    env.runs.length = 0;
+    env.runs.push(...merged);
+    flush();
+  };
+  const round = async () => {
+    n++;
+    if (churn && n % 3 === 0) {
+      for (const v of views) for (const [k, g] of Object.entries(v.view.git)) if (g) v.view.git[k] = { ...g, ahead: n, branch: `b${n}` };
+    }
+    if (interleave) {
+      const lists = views.map((v) => {
         env.runs.length = 0;
         v.view.render();
-        if (moveCount()) { batches++; sent.push(v === a ? "A" : "B"); }
+        const mine = env.runs.filter((r) => r[0] === "space.move");
+        if (mine.length) batches++;
+        return mine;
+      });
+      apply(lists);
+    } else {
+      for (const v of views) {
+        env.runs.length = 0;
+        v.view.render();
+        if (moveCount()) batches++;
         flush();
-        a.view.checkGroups(clock, env.spaces, a.cx); // each screen's 250 ms timer sees the change
+        // Each screen's 250 ms timer sees the change before the other screen answers it.
+        for (const w of views) w.view.checkGroups(clock.now, env.spaces, w.cx);
       }
-      clock += 1500;
-      // B tries to read again (the order changed, so its signature did) and fails.
-      b.view.checkGroups(clock, env.spaces, b.cx);
-      await b.settle();
-    };
-    for (let i = 0; i < 15; i++) await round();
-    assert.ok(batches > 0 && batches <= 6, `${batches} batches: ${sent.join(" ")}`);
-    const counted = batches;
-    for (let i = 0; i < 5; i++) await round();
-    assert.equal(batches, counted, "silence after the limit");
-    // The read succeeds: both agree, nothing moves.
-    env.files[LOCAL_FILE] = saved;
-    clock += 120000;
-    b.view.checkGroups(clock, env.spaces, b.cx);
+    }
+    clock.now += 1500;
+    for (const v of views) v.view.checkGroups(clock.now, env.spaces, v.cx);
+    await a.settle();
     await b.settle();
-    for (let i = 0; i < 2; i++) for (const v of [a, b]) { v.view.render(); flush(); }
+  };
+  const fixFile = async () => {
+    env.files[LOCAL_FILE] = saved;
+    clock.now += 120000;
+    for (const v of views) v.view.checkGroups(clock.now, env.spaces, v.cx);
+    await b.settle();
+    for (let i = 0; i < 2; i++) for (const v of views) { v.view.render(); flush(); }
     env.runs.length = 0;
-    for (const v of [a, b]) { v.view.render(); flush(); }
+    for (const v of views) { v.view.render(); flush(); }
+  };
+  for (let i = 0; i < rounds; i++) await round();
+  return { batches: () => batches, round, fixFile };
+}
+const clock = { now: 0 };
+async function withClock(fn) {
+  const realNow = Date.now;
+  clock.now = realNow();
+  Date.now = () => clock.now;
+  try { await fn(); } finally { Date.now = realNow; }
+}
+
+for (const churn of [false, true]) {
+  test(`two screens with different files stop after 6 batches${churn ? ", even while commits change branches" : ""}, and agree once the file is read`, () => withClock(async () => {
+    const run = await twoScreens({ rounds: 30, churn });
+    const total = run.batches();
+    assert.ok(total > 0 && total <= 6, `${total} batches`);
+    for (let i = 0; i < 6; i++) await run.round();
+    assert.equal(run.batches(), total, "silence after the limit");
+    await run.fixFile();
     assert.equal(moveCount(), 0);
     assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
-  } finally {
-    Date.now = realNow;
+  }));
+}
+
+test("two screens whose batches the core applies interleaved stop after a bounded number", () => withClock(async () => {
+  const run = await twoScreens({ rounds: 40, interleave: true });
+  const total = run.batches();
+  // Per screen: 3 batches and 5 retries of a batch that did not land.
+  assert.ok(total > 0 && total <= 16, `${total} batches`);
+  for (let i = 0; i < 6; i++) await run.round();
+  assert.equal(run.batches(), total, "silence after the limit");
+  await run.fixFile();
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+}));
+
+test("a batch that never lands is retried at most 5 times until something changes", () => withClock(async () => {
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  let sends = 0;
+  for (let i = 0; i < 20; i++) {
+    env.runs.length = 0;
+    view.render(); // the core loses every write: no flush
+    if (moveCount()) sends++;
+    clock.now += 1500;
   }
+  assert.equal(sends, 1 + 5);
+  // A real change (a new file) starts over.
+  const swapped = JSON.parse(GROUPS);
+  swapped.groups.reverse();
+  env.files[LOCAL_FILE] = JSON.stringify(swapped);
+  view.checkGroups(clock.now + 60000, env.spaces, { notify() {}, spawn: (fn) => fn({ notify() {} }) });
+  await new Promise((r) => setImmediate(r));
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0);
+}));
+
+test("a space at its machine's home (empty place) does not keep the machine from saving", async () => {
+  const spaces = [{ id: "b", folder: "/b" }, { id: "a", folder: "/a" }, { id: "home", folder: "" }];
+  const file = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
+  const { view, learn } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: file }, git: false });
+  learn(spaces.slice(0, 2)); // shipped due() never asks git about an empty place
+  view.render();
+  flush();
+  assert.deepEqual(order(), ["a", "b", "home"]);
+});
+
+test("no drag while a machine's order is not saved", async () => {
+  const { view, cx, learn } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, git: false });
+  learn(LOCAL.slice(1)); // "tool" etc. answered, "notes" (LOCAL[0]) not
+  const items = list(view.render());
+  assert.equal(moveCount(), 0);
+  view.pressed = "main";
+  handlers(findById(items[2], "space-tree")).on_mouse_move({}, cx);
+  assert.equal(view.over, null);
+  learn();
+  const settled = list(view.render());
+  flush();
+  view.pressed = "main";
+  handlers(findById(list(view.render())[2], "space-tree")).on_mouse_move({}, cx);
+  assert.equal(view.over, "tree");
+  assert.ok(settled.length);
 });
 
 test("settling: changing git and a changed file each move once, then the order holds", async () => {

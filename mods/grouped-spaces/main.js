@@ -18,6 +18,8 @@ import { FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js
 // Group order batches (space.move) a machine may send until its inputs change: a stop for two
 // screens that disagree (an old groups file on one of them).
 const MAX_BATCHES = 3;
+// Repeats of a batch before it lands (the shipped retry of a lost write), per input change.
+const MAX_RETRIES = 5;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
 function find(node, id) {
@@ -396,6 +398,7 @@ export default class Spaces extends View {
   arranged(out, ps) {
     this.groupOf = {};
     this.groupDrawn = null;
+    this.groupHeld = null;
     for (const id of Object.keys(this.lastGit ?? {})) if (!out.some((r) => r.w.id === id)) delete this.lastGit[id];
     const states = {};
     for (const [m, f] of Object.entries(this.groupFiles ?? {})) states[m] = f.state;
@@ -417,28 +420,41 @@ export default class Spaces extends View {
         if (states[m]?.status !== "ok") continue;
         const mine = out.filter((r) => machineKey(r.w.machine) === m);
         const places = mine.map((r) => where(r.w, ps));
-        const settled = places.every((k) => this.gitKnown.has(k));
-        // Inputs: the file, the spaces and folders, git's answers; not the order.
+        // An empty place (a space at its machine's home) is never asked about: nothing to wait for.
+        const answered = (k) => !JSON.parse(k)[1] || this.gitKnown.has(k);
+        const settled = places.every(answered);
+        // Inputs: the file, the spaces and folders, and what git said that grouping uses (repo,
+        // worktree or not); not the order, and not branch or ahead/behind, which change often.
         const inputs = JSON.stringify([
           this.groupFiles[m].text ?? null,
           mine.map((r) => [r.w.id, r.w.folder ?? ""]).sort(),
-          places.map((k) => [k, this.gitKnown.has(k) ? this.git[k] : "?"]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+          places.map((k) => [k, this.gitKnown.has(k) ? [this.git[k]?.repo ?? null, Boolean(this.git[k]?.linked)] : "?"])
+            .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
         ]);
-        const run = this.groupRun[m] ??= { inputs: null, batches: 0, landed: true, since: now };
-        if (run.inputs !== inputs) Object.assign(run, { inputs, batches: 0, landed: true });
+        const run = this.groupRun[m] ??= { inputs: null, batches: 0, retries: 0, landed: true, since: now };
+        if (run.inputs !== inputs) Object.assign(run, { inputs, batches: 0, retries: 0, landed: true, sentKey: null });
         if (settled) run.since = now;
-        run.waiting = settled ? 0 : places.filter((k) => !this.gitKnown.has(k)).length;
+        run.waiting = settled ? 0 : places.filter((k) => !answered(k)).length;
         const current = [...mine].sort((a, b) => a.i - b.i).map((r) => r.w.id);
         const wanted = drawn.filter((r) => machineKey(r.w.machine) === m).map((r) => r.w.id);
         const moves = current.some((id, k) => id !== wanted[k]);
         // A new batch is one after the last one landed (this screen saw its order); until then
-        // the shipped batch only retries a write that may have been lost, which is free.
+        // the shipped batch retries a write that may have been lost, at most MAX_RETRIES times.
+        // A retry is counted when the shipped batch would send again: another current order, or
+        // its 1 s settle time passed.
+        const key = JSON.stringify([current, wanted]);
         if (!settled) held.add(m);
         else if (!moves) run.landed = true;
-        else if (run.landed && run.batches >= MAX_BATCHES) held.add(m);
-        else if (run.landed) Object.assign(run, { batches: run.batches + 1, landed: false, wanted: wanted.join("\n") });
+        else if (run.landed) {
+          if (run.batches >= MAX_BATCHES) held.add(m);
+          else Object.assign(run, { batches: run.batches + 1, landed: false, wanted: wanted.join("\n"), sentKey: key, sentAt: now });
+        } else if (run.sentKey !== key || now - run.sentAt >= 1000) {
+          if (run.retries >= MAX_RETRIES) held.add(m);
+          else Object.assign(run, { retries: run.retries + 1, sentKey: key, sentAt: now });
+        }
       }
       this.groupOf = groupOf;
+      this.groupHeld = held;
       if (!held.size) return drawn;
       // Held machines' rows refill their own places in their current order: no moves for them.
       const queue = {};
@@ -744,7 +760,8 @@ export default class Spaces extends View {
         // repos, worktrees), the order grouping keeps, so a drop is never undone
         const over = source && (source.machine ?? null) === (w.machine ?? null)
           && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
-          && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank ? w.id : null;
+          && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
+          && !this.groupHeld?.has(machineKey(w.machine)) ? w.id : null; // and not while its order is not saved
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
