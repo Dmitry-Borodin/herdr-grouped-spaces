@@ -144,6 +144,23 @@ test("matching: Windows drive and UNC paths compare with either slash and in any
   assert.deepEqual(order, ["main", "sub"], "main matches its Windows form");
 });
 
+test("matching: UNC paths match whatever their leading separators, and never a POSIX root", () => {
+  const { groups } = ok([{ id: "share", folders: ["\\\\Server\\Share\\Project"] }, { id: "root", folders: ["/"] }]);
+  for (const folder of ["\\\\server\\SHARE\\PROJECT\\child", "//SERVER/SHARE/PROJECT/child", "\\\\Server/Share\\Project"]) {
+    assert.equal(matchGroup(row("s", folder), groups)?.id, "share", folder);
+  }
+  assert.equal(matchGroup(row("s", "\\\\Other\\Share\\child"), groups), null);
+  assert.equal(matchGroup(row("s", "//other/share"), groups), null);
+  assert.equal(matchGroup(row("s", "/srv/x"), groups).id, "root");
+});
+
+test("matching: repeated separators count once", () => {
+  const state = ok([{ id: "acme", main: "/srv//acme/src/", folders: ["/srv/acme"] }, { id: "drive", folders: ["C:\\\\work"] }]);
+  for (const folder of ["/srv/acme//src", "/srv//acme"]) assert.equal(matchGroup(row("s", folder), state.groups)?.id, "acme", folder);
+  assert.equal(matchGroup(row("s", "c:/work//x"), state.groups)?.id, "drive");
+  assert.deepEqual(arrange([row("x", "/srv/acme/x"), row("m", "/srv/acme//src")], { "": state }).order, ["m", "x"]);
+});
+
 test("scale: a 1 MiB file of about 27,000 groups parses and matches every row by index", () => {
   const groups = [];
   for (let i = 0, size = 30; ; i++) {

@@ -26,6 +26,19 @@ const BACKOFF = 60000;
 const MAX_ROUNDS = 5;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
+// grouped-spaces: the rows the shipped batch in ordered() moves to put `rows` in `target` order.
+function batchMoves(rows, target) {
+  const order = [...rows].sort((a, b) => a.i - b.i);
+  const moved = [];
+  for (let i = 0; i < target.length; i++) {
+    const from = order.indexOf(target[i]);
+    if (from === i) continue;
+    moved.push(target[i]);
+    order.splice(i, 0, order.splice(from, 1)[0]);
+  }
+  return moved;
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -492,12 +505,21 @@ export default class Spaces extends View {
       }
       this.groupOf = groupOf;
       this.groupHeld = waiting;
-      if (!held.size) return drawn;
       // Held machines' rows refill their own places in their current order: no moves for them.
-      const queue = {};
-      for (const m of held) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
-      this.groupDrawn = drawn;
-      return drawn.map((r) => (held.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
+      const hold = (machines) => {
+        const queue = {};
+        for (const m of machines) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
+        return drawn.map((r) => (machines.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
+      };
+      let result = held.size ? hold(held) : drawn;
+      // The batch moves rows by their place among all rows, so another machine's reorder can move
+      // the rows of a machine that is away too: then nothing moves.
+      const ready = new Set(machines().filter((x) => x.layout === "ready").map((x) => machineKey(x.name)));
+      if ([...machinesOf].some((m) => !ready.has(m)) && batchMoves(out, result).some((r) => !ready.has(machineKey(r.w.machine)))) {
+        result = hold(new Set([...machinesOf].filter((m) => states[m]?.status === "ok")));
+      }
+      if (result !== drawn) this.groupDrawn = drawn;
+      return result;
     } catch (e) {
       console.log(`grouped-spaces: ${e?.message ?? e}`);
       this.groupOf = {};

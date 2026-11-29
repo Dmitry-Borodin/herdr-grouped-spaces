@@ -26,21 +26,24 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 export const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
 const isPath = (v) => typeof v === "string" && ABSOLUTE.test(v) && !v.includes("\0");
 const DRIVE = /^[a-z]:$/;
-// A path as compared: Windows forms with "/" for "\" and in lower case; no trailing slash except
-// at a root ("/", "c:/").
+// A path as compared: POSIX exactly; Windows forms (a drive, or UNC with "\\" or "//") with "/"
+// for "\" and in lower case. Repeated separators count once (UNC keeps its leading two), and
+// there is no trailing slash except at a root ("/", "c:/").
 function key(path) {
-  const windows = !path.startsWith("/");
+  const windows = !path.startsWith("/") || /^\/[\\/][^\\/]/.test(path);
   const p = windows ? path.replace(/\\/g, "/").toLowerCase() : path;
-  const t = p.replace(/\/+$/, "");
-  if (!t) return windows ? "//" : "/";
+  const unc = windows && p.startsWith("//");
+  const t = (unc ? "/" : "") + p.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+  if (t === "" || t === "/") return unc ? "//" : "/";
   return DRIVE.test(t) ? `${t}/` : t;
 }
-// The path and the folders that hold it, longest first.
+// The path and the folders that hold it, longest first; a UNC path stops at its server.
 function ancestors(path) {
   const out = [path];
+  const unc = path.startsWith("//");
   for (let p = path; !p.endsWith("/");) {
     const i = p.lastIndexOf("/");
-    if (i < 0) break;
+    if (i < 0 || (unc && i <= 1)) break;
     p = i === 0 ? "/" : DRIVE.test(p.slice(0, i)) ? p.slice(0, i + 1) : p.slice(0, i);
     out.push(p);
   }
