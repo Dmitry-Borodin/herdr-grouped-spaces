@@ -14,7 +14,8 @@ There is one file **per machine**, on the machine that owns the spaces: this com
 this computer's spaces, and a remote machine's file (connected with `hc machine add`) groups the
 spaces on that machine. `$HOME` is the home of the account Herdr runs under there (on Windows the
 profile folder); `XDG_CONFIG_HOME` is ignored. The mod reads the file again when that machine's
-spaces change and every minute while Herdr's window is in front.
+spaces change and every minute while Herdr's window is in front. While a machine is away the mod
+does not save order; it catches up when the machine is back.
 
 ## Example
 

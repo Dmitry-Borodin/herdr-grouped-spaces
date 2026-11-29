@@ -396,37 +396,66 @@ test("a finished check that failed is an answer: the machine allows drags", asyn
   }
 });
 
-test("a machine that is away gets no space.move, also when another machine's order would move its rows", async () => {
-  const groups = (...ids) => JSON.stringify({ schema: 1, groups: ids.map((id) => ({ id, folders: [`/${id}`] })) });
-  const at = (machine, id, extra = {}) => ({ id: machine ? `${machine}/${id}` : id, folder: `/${id}`, ...(machine ? { machine } : {}), ...extra });
-  const files = { [LOCAL_FILE]: groups("a", "b"), [`cloud:${FILE}`]: groups("r"), [`desk:${FILE}`]: groups("x", "y") };
-  const away = [{ name: null, layout: "ready" }, { name: "cloud", layout: "unavailable" }, { name: "desk", layout: "ready" }];
+const at = (machine, id, extra = {}) => ({ id: machine ? `${machine}/${id}` : id, folder: `/${id}`, ...(machine ? { machine } : {}), ...extra });
+const groupsOf = (...ids) => JSON.stringify({ schema: 1, groups: ids.map((id) => ({ id, folders: [`/${id}`] })) });
+const AWAY = [{ name: null, layout: "ready" }, { name: "cloud", layout: "unavailable" }, { name: "desk", layout: "ready" }];
+const AWAY_FILES = { [LOCAL_FILE]: groupsOf("a", "b"), [`cloud:${FILE}`]: groupsOf("r"), [`desk:${FILE}`]: groupsOf("x", "y") };
+
+test("while a machine is away no order is saved on any machine; it catches up once the machine is back", async () => {
+  const pair = [at(null, "main", { repo: "/main/.git" }), at(null, "tree", { repo: "/main/.git", linked: true })];
   const cases = [
-    // The local reorder needs cloud/r moved: it waits; then it applies.
-    { spaces: [at(null, "b"), at("cloud", "r"), at(null, "a")], sent: [], after: ["a", "cloud/r", "b"] },
-    // main and its linked worktree move as one: also not past cloud/r.
-    {
-      spaces: [at(null, "main", { repo: "/main/.git" }), at(null, "tree", { repo: "/main/.git", linked: true }), at("cloud", "r"), at(null, "b")],
-      local: groups("b", "main"), sent: [], after: ["b", "cloud/r", "main", "tree"],
-    },
-    // desk's swap does not touch cloud/r: it is sent while the local reorder waits.
+    { spaces: [at(null, "b"), at("cloud", "r"), at(null, "a")], after: ["a", "cloud/r", "b"] },
+    { spaces: [...pair, at("cloud", "r"), at(null, "b")], local: groupsOf("b", "main"), after: ["b", "cloud/r", "main", "tree"] },
     {
       spaces: [at(null, "b"), at("cloud", "r"), at(null, "a"), at("desk", "y"), at("desk", "x")],
-      sent: [{ id: "desk/x", index: 4 }], after: ["a", "cloud/r", "b", "desk/x", "desk/y"],
+      after: ["a", "cloud/r", "b", "desk/x", "desk/y"],
+    },
+    {
+      spaces: [...pair, at("cloud", "r"), at(null, "b"), at("desk", "y"), at("desk", "x")], local: groupsOf("b", "main"),
+      after: ["b", "cloud/r", "main", "tree", "desk/x", "desk/y"],
     },
   ];
-  for (const { spaces, local, sent, after } of cases) {
-    const { view } = await mount(Grouped, spaces, { files: { ...files, ...(local ? { [LOCAL_FILE]: local } : {}) }, machines: away });
-    for (let i = 0; i < 3; i++) {
-      view.render();
-      assert.deepEqual(moves().filter((r) => r[1].id.startsWith("cloud/")), [], spaces[0].id);
-    }
-    assert.deepEqual(flush(), sent, spaces[0].id);
-    env.runs.length = 0;
-    env.machines = away.map((x) => ({ ...x, layout: "ready" }));
+  for (const { spaces, local, after } of cases) {
+    const files = { ...AWAY_FILES, ...(local ? { [LOCAL_FILE]: local } : {}) };
+    const { view } = await mount(Grouped, spaces, { files, machines: AWAY });
+    for (let i = 0; i < 3; i++) view.render();
+    assert.equal(moveCount(), 0, spaces.map((r) => r.id).join());
+    env.machines = AWAY.map((x) => ({ ...x, layout: "ready" }));
     view.render();
     flush();
-    assert.deepEqual(order(), after, spaces[0].id);
+    assert.deepEqual(order(), after);
+  }
+});
+
+test("a long outage spends no send budget: the order is saved once the machine is back", () => withClock(async () => {
+  const spaces = [at(null, "b"), at("cloud", "r"), at(null, "a"), at("desk", "y"), at("desk", "x")];
+  const { view } = await mount(Grouped, spaces, { files: AWAY_FILES, machines: AWAY });
+  for (let i = 0; i < 370; i++) {
+    view.render();
+    clock.now += 1000;
+  }
+  assert.equal(moveCount(), 0);
+  env.machines = AWAY.map((x) => ({ ...x, layout: "ready" }));
+  view.render();
+  flush();
+  assert.deepEqual(order(), ["a", "cloud/r", "b", "desk/x", "desk/y"]);
+}));
+
+test("a drag on a machine that is away sends nothing, also when it goes away during the drag", async () => {
+  const spaces = [at(null, "b"), at("cloud", "r"), at("cloud", "s")];
+  const files = { ...AWAY_FILES, [`cloud:${FILE}`]: groupsOf("r", "s").replace(/"\/[rs]"/g, '"/"') };
+  for (const awayAt of ["start", "drop"]) {
+    const { view, cx } = await mount(Grouped, spaces, { files, machines: awayAt === "start" ? AWAY : AWAY.map((x) => ({ ...x, layout: "ready" })) });
+    const target = findById(view.render(), "space-cloud/r");
+    env.runs.length = 0;
+    view.pressed = "cloud/s"; // the left button went down on cloud/s
+    handlers(target).on_mouse_move({}, cx);
+    if (awayAt === "drop") {
+      assert.equal(view.over, "cloud/r", "a drop target while cloud is ready");
+      env.machines = AWAY;
+    }
+    handlers(target).on_mouse_up({}, cx);
+    assert.equal(moveCount(), 0, awayAt);
   }
 });
 

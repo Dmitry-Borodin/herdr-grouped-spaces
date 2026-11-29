@@ -26,18 +26,8 @@ const BACKOFF = 60000;
 const MAX_ROUNDS = 5;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
 
-// grouped-spaces: the rows the shipped batch in ordered() moves to put `rows` in `target` order.
-function batchMoves(rows, target) {
-  const order = [...rows].sort((a, b) => a.i - b.i);
-  const moved = [];
-  for (let i = 0; i < target.length; i++) {
-    const from = order.indexOf(target[i]);
-    if (from === i) continue;
-    moved.push(target[i]);
-    order.splice(i, 0, order.splice(from, 1)[0]);
-  }
-  return moved;
-}
+// grouped-spaces: whether a machine (a machineKey or a name) is connected and its layout ready.
+const isReady = (machine) => machines().some((x) => machineKey(x.name) === machineKey(machine) && x.layout === "ready");
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -439,6 +429,9 @@ export default class Spaces extends View {
       const held = new Set();
       const waiting = new Set(); // held because git has not answered: no drag there
       const machinesOf = new Set(out.map((r) => machineKey(r.w.machine)));
+      // While a machine is away no order is saved anywhere: the batch moves rows by their place
+      // among all rows, so any machine's order can move that machine's rows too.
+      const allReady = [...machinesOf].every(isReady);
       for (const [m, run] of Object.entries(this.groupRun)) if (!machinesOf.has(m)) delete this.groupRun[m];
       for (const m of machinesOf) {
         if (states[m]?.status !== "ok") continue;
@@ -472,7 +465,7 @@ export default class Spaces extends View {
         // retries and the rounds. `capped` steers the sends; `unsaved` keeps the note up from the
         // first held send until the order lands or the inputs change, also across a backoff send.
         const key = JSON.stringify([current, wanted]);
-        const ready = machines().some((x) => machineKey(x.name) === m && x.layout === "ready");
+        const ready = isReady(m);
         if (ready && run.ready === false) Object.assign(run, { retries: 0, rounds: 0 });
         run.ready = ready;
         const send = (counter, limit) => {
@@ -486,7 +479,7 @@ export default class Spaces extends View {
           Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
         };
         if (moves) run.agreed = null;
-        if (!settled || !ready) held.add(m); // a machine that is away moves nothing
+        if (!settled || !allReady) held.add(m); // nothing sent, nothing counted
         else if (!moves) {
           Object.assign(run, { landed: true, capped: false, unsaved: false });
           // An order that held for a BACKOFF is an agreement: a later disagreement with the same
@@ -505,23 +498,16 @@ export default class Spaces extends View {
       }
       this.groupOf = groupOf;
       this.groupHeld = waiting;
-      // Held machines' rows refill their own places in their current order: no moves for them.
-      const fill = (machines) => {
-        const queue = {};
-        for (const m of machines) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
-        return drawn.map((r) => (machines.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
-      };
-      // The batch moves rows by their place among all rows, so one machine's order can move a row
-      // of a machine that is away. Such a machine waits; if the rest still would, nothing is sent.
-      const ready = new Set(machines().filter((x) => x.layout === "ready").map((x) => machineKey(x.name)));
-      const away = (rows) => batchMoves(out, rows).some((r) => !ready.has(machineKey(r.w.machine)));
-      if ([...machinesOf].some((m) => !ready.has(m))) {
-        for (const m of machinesOf) if (!held.has(m) && away(fill(new Set([...machinesOf].filter((x) => x !== m))))) held.add(m);
+      if (!allReady) {
+        this.groupDrawn = drawn;
+        return [...out].sort((a, b) => a.i - b.i);
       }
-      const result = held.size ? fill(held) : drawn;
-      const persisted = away(result) ? [...out].sort((a, b) => a.i - b.i) : result;
-      if (persisted !== drawn) this.groupDrawn = drawn;
-      return persisted;
+      if (!held.size) return drawn;
+      // Held machines' rows refill their own places in their current order: no moves for them.
+      const queue = {};
+      for (const m of held) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
+      this.groupDrawn = drawn;
+      return drawn.map((r) => (held.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
     } catch (e) {
       console.log(`grouped-spaces: ${e?.message ?? e}`);
       this.groupOf = {};
@@ -833,7 +819,8 @@ export default class Spaces extends View {
         const over = source && (source.machine ?? null) === (w.machine ?? null)
           && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
           && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
-          && !this.groupHeld?.has(machineKey(w.machine)) ? w.id : null; // and not while its order is not saved
+          && !this.groupHeld?.has(machineKey(w.machine)) // and not while its order is not saved
+          && isReady(w.machine) ? w.id : null; // or its machine is away
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
@@ -844,7 +831,8 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
+        // grouped-spaces: not sent to a machine that went away during the drag
+        if (from !== null && over === w.id && from !== w.id && isReady(w.machine)) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });
