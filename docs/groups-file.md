@@ -172,7 +172,7 @@ An agent can write the file directly or write a script that does. Give it this p
 to group, for example:
 
 ```
-Read https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
+Read https://github.com/Dmitry-Borodin/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
 the groups file on this machine: one group per project folder under /srv/work.
 ```
 
