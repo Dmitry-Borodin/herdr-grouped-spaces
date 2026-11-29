@@ -60,7 +60,9 @@ on the reserved `bot/herdr-update` branch. App changes use `scripts/rebase-herdr
 Contents and Pull requests write permissions. Its token lets PR CI start. Without these secrets,
 CI reports the available release in an issue; rebase conflicts and update failures also open or
 update an issue. Successful automation closes that issue. An existing branch with matching pins
-and its PR are left untouched; closing an unmerged bot PR declines that app/core pair.
+and its PR are left untouched, and a missing PR is opened from that branch; a newer release
+replaces the branch and resets the PR title and version line. Closing an unmerged bot PR declines
+that app/core pair.
 Preparation and publication share a job: we accept that downloaded upstream JavaScript runs
 before the write token is created and could tamper with later steps.
 App setup is [deferred by the maintainer](docs/tasks/herdr-update-bot.md).
