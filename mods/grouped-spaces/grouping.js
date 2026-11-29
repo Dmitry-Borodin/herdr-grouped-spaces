@@ -30,9 +30,9 @@ const DRIVE = /^[a-z]:$/;
 // for "\" and in lower case. Repeated separators count once (UNC keeps its leading two), and
 // there is no trailing slash except at a root ("/", "c:/").
 function key(path) {
-  const windows = !path.startsWith("/") || /^\/[\\/][^\\/]/.test(path);
+  const unc = path.startsWith("\\\\") || /^\/\/[^\\/]/.test(path);
+  const windows = unc || !path.startsWith("/");
   const p = windows ? path.replace(/\\/g, "/").toLowerCase() : path;
-  const unc = windows && p.startsWith("//");
   const t = (unc ? "/" : "") + p.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   if (t === "" || t === "/") return unc ? "//" : "/";
   return DRIVE.test(t) ? `${t}/` : t;

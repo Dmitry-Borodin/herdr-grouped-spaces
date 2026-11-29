@@ -154,6 +154,13 @@ test("matching: UNC paths match whatever their leading separators, and never a P
   assert.equal(matchGroup(row("s", "/srv/x"), groups).id, "root");
 });
 
+test("matching: a POSIX name may start with a backslash", () => {
+  const { groups } = ok([{ id: "reports", folders: ["/\\Reports"] }, { id: "root", folders: ["/"] }]);
+  assert.equal(matchGroup(row("s", "/\\Reports/x"), groups)?.id, "reports");
+  assert.equal(matchGroup(row("s", "/\\reports"), groups)?.id, "root");
+  assert.equal(matchGroup(row("s", "/\\Other"), groups)?.id, "root");
+});
+
 test("matching: repeated separators count once", () => {
   const state = ok([{ id: "acme", main: "/srv//acme/src/", folders: ["/srv/acme"] }, { id: "drive", folders: ["C:\\\\work"] }]);
   for (const folder of ["/srv/acme//src", "/srv//acme"]) assert.equal(matchGroup(row("s", folder), state.groups)?.id, "acme", folder);

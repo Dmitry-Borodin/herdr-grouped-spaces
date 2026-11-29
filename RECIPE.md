@@ -51,7 +51,8 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - The order is saved (`space.move`) only for a machine that is ready, whose file is usable and
   whose git checks for its spaces' current folders have finished, also with a failure (a space
   at its machine's home needs none); until then the groups are drawn from the last answers and
-  nothing is saved. A check that never finishes is reported by the `i` note.
+  nothing is saved. A machine whose order would move a space of a machine that is not ready
+  waits too. A check that never finishes is reported by the `i` note.
 - Sends are bounded so two disagreeing screens stop fighting and an outage heals: per machine at
   most three order batches plus five retries of one that did not land (counted only while
   connected), then one a minute for five minutes, then none until its file, spaces, folders or

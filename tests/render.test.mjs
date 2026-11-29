@@ -359,7 +359,24 @@ test("not an answer: a check in flight sends no moves", async () => {
   assert.deepEqual(order(), ["acme", "fx", "web"]);
 });
 
-test("a finished check that failed is an answer: the machine saves its order and allows drags", async () => {
+test("a finished check that failed is an answer: the machine saves its order", async () => {
+  const spaces = [{ id: "b", folder: "/b" }, { id: "a", folder: "/a" }];
+  const file = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
+  for (const failure of ["dubious ownership", "exec rejects"]) {
+    const { view, cx, learn } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: file }, git: false });
+    learn([spaces[1]]);
+    env.exec = failure === "exec rejects" ? undefined
+      : async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/b'" });
+    view.render();
+    assert.equal(moveCount(), 0, `${failure}: b's check has not finished`);
+    await view.check(keyOf(spaces[0]), cx);
+    view.render();
+    flush();
+    assert.deepEqual(order(), ["a", "b"], failure);
+  }
+});
+
+test("a finished check that failed is an answer: the machine allows drags", async () => {
   // b's git fails; a and c answered. All three are folders in one group, so they share a rank.
   const spaces = [{ id: "b", folder: "/g/b" }, { id: "c", folder: "/g/c" }, { id: "a", folder: "/g/a" }];
   const file = JSON.stringify({ schema: 1, groups: [{ id: "g", folders: ["/g"] }] });
@@ -379,19 +396,38 @@ test("a finished check that failed is an answer: the machine saves its order and
   }
 });
 
-test("a machine that is away gets no space.move, also when another machine's order moves its rows", async () => {
-  const spaces = [{ id: "b", folder: "/b" }, { id: "cloud/r", folder: "/r", machine: "cloud" }, { id: "a", folder: "/a" }];
-  const local = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
-  const remote = JSON.stringify({ schema: 1, groups: [{ id: "r", folders: ["/r"] }] });
-  const machines = [{ name: null, layout: "ready" }, { name: "cloud", layout: "unavailable" }];
-  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: local, [`cloud:${FILE}`]: remote }, machines });
-  for (let i = 0; i < 3; i++) view.render();
-  assert.deepEqual(moves().filter((r) => r[1].id.startsWith("cloud/")), []);
-  assert.equal(moveCount(), 0, "the local reorder would move cloud/r: it waits");
-  env.machines = [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }];
-  view.render();
-  flush();
-  assert.deepEqual(order(), ["a", "cloud/r", "b"]);
+test("a machine that is away gets no space.move, also when another machine's order would move its rows", async () => {
+  const groups = (...ids) => JSON.stringify({ schema: 1, groups: ids.map((id) => ({ id, folders: [`/${id}`] })) });
+  const at = (machine, id, extra = {}) => ({ id: machine ? `${machine}/${id}` : id, folder: `/${id}`, ...(machine ? { machine } : {}), ...extra });
+  const files = { [LOCAL_FILE]: groups("a", "b"), [`cloud:${FILE}`]: groups("r"), [`desk:${FILE}`]: groups("x", "y") };
+  const away = [{ name: null, layout: "ready" }, { name: "cloud", layout: "unavailable" }, { name: "desk", layout: "ready" }];
+  const cases = [
+    // The local reorder needs cloud/r moved: it waits; then it applies.
+    { spaces: [at(null, "b"), at("cloud", "r"), at(null, "a")], sent: [], after: ["a", "cloud/r", "b"] },
+    // main and its linked worktree move as one: also not past cloud/r.
+    {
+      spaces: [at(null, "main", { repo: "/main/.git" }), at(null, "tree", { repo: "/main/.git", linked: true }), at("cloud", "r"), at(null, "b")],
+      local: groups("b", "main"), sent: [], after: ["b", "cloud/r", "main", "tree"],
+    },
+    // desk's swap does not touch cloud/r: it is sent while the local reorder waits.
+    {
+      spaces: [at(null, "b"), at("cloud", "r"), at(null, "a"), at("desk", "y"), at("desk", "x")],
+      sent: [{ id: "desk/x", index: 4 }], after: ["a", "cloud/r", "b", "desk/x", "desk/y"],
+    },
+  ];
+  for (const { spaces, local, sent, after } of cases) {
+    const { view } = await mount(Grouped, spaces, { files: { ...files, ...(local ? { [LOCAL_FILE]: local } : {}) }, machines: away });
+    for (let i = 0; i < 3; i++) {
+      view.render();
+      assert.deepEqual(moves().filter((r) => r[1].id.startsWith("cloud/")), [], spaces[0].id);
+    }
+    assert.deepEqual(flush(), sent, spaces[0].id);
+    env.runs.length = 0;
+    env.machines = away.map((x) => ({ ...x, layout: "ready" }));
+    view.render();
+    flush();
+    assert.deepEqual(order(), after, spaces[0].id);
+  }
 });
 
 test("a cd with git unanswered draws the same and moves nothing", async () => {

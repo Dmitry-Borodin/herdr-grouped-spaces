@@ -506,20 +506,22 @@ export default class Spaces extends View {
       this.groupOf = groupOf;
       this.groupHeld = waiting;
       // Held machines' rows refill their own places in their current order: no moves for them.
-      const hold = (machines) => {
+      const fill = (machines) => {
         const queue = {};
         for (const m of machines) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
         return drawn.map((r) => (machines.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
       };
-      let result = held.size ? hold(held) : drawn;
-      // The batch moves rows by their place among all rows, so another machine's reorder can move
-      // the rows of a machine that is away too: then nothing moves.
+      // The batch moves rows by their place among all rows, so one machine's order can move a row
+      // of a machine that is away. Such a machine waits; if the rest still would, nothing is sent.
       const ready = new Set(machines().filter((x) => x.layout === "ready").map((x) => machineKey(x.name)));
-      if ([...machinesOf].some((m) => !ready.has(m)) && batchMoves(out, result).some((r) => !ready.has(machineKey(r.w.machine)))) {
-        result = hold(new Set([...machinesOf].filter((m) => states[m]?.status === "ok")));
+      const away = (rows) => batchMoves(out, rows).some((r) => !ready.has(machineKey(r.w.machine)));
+      if ([...machinesOf].some((m) => !ready.has(m))) {
+        for (const m of machinesOf) if (!held.has(m) && away(fill(new Set([...machinesOf].filter((x) => x !== m))))) held.add(m);
       }
-      if (result !== drawn) this.groupDrawn = drawn;
-      return result;
+      const result = held.size ? fill(held) : drawn;
+      const persisted = away(result) ? [...out].sort((a, b) => a.i - b.i) : result;
+      if (persisted !== drawn) this.groupDrawn = drawn;
+      return persisted;
     } catch (e) {
       console.log(`grouped-spaces: ${e?.message ?? e}`);
       this.groupOf = {};
