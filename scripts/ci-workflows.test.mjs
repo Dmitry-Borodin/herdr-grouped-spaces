@@ -16,6 +16,7 @@ function fixture(t) {
 const fs = require('node:fs'), args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify(args) + '\\n');
 if (args[0] === 'api') process.stdout.write(process.env.ISSUES || '[]');
+if (args[1] === 'view') process.stdout.write(process.env.BODY || '');
 if (args[1] === 'list') process.stdout.write(args.includes('closed') ? process.env.CLOSED_SHA || '' : process.env.NUMBER || '');
 `, { mode: 0o755 });
   const env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, CALL_LOG: log,
@@ -57,21 +58,35 @@ test('release PRs preserve matching pins and human edits, and honor declined ver
   const tip = () => git('ls-remote', origin, 'refs/heads/bot/herdr-update').split(/\s/)[0];
   const publish = (core, extra = {}, source = 'origin/master') => {
     git('checkout', '--force', '-B', 'candidate', source);
-    writeFileSync(join(repo, '.herdr-version'), `app 1.0\ncore ${core}\n`); f.clear();
+    const app = extra.APP_VERSION || '1.0';
+    writeFileSync(join(repo, '.herdr-version'), `app ${app}\ncore ${core}\n`); f.clear();
     return f.run('bash', [join(import.meta.dirname, 'herdr-update-pr.sh')], repo,
-      { APP_VERSION: '1.0', CORE_VERSION: core, RUN_URL: 'https://example.invalid/run', ...extra });
+      { APP_VERSION: app, CORE_VERSION: core, RUN_URL: 'https://example.invalid/run', ...extra });
   };
   publish('1.1');
   assert.ok(f.calls().some(args => args[1] === 'create' && args.includes('--draft')));
   git('fetch', 'origin', 'bot/herdr-update'); git('checkout', '--detach', 'FETCH_HEAD');
   writeFileSync(join(repo, 'README.md'), 'maintainer follow-up\n');
   git('commit', '-am', 'Follow up'); git('push', 'origin', 'HEAD:bot/herdr-update');
-  const human = tip(); publish('1.1');
-  assert.equal(tip(), human); assert.deepEqual(f.calls(), []);
-  publish('1.2', { NUMBER: '9' });
+  const human = tip(); publish('1.1', { NUMBER: '9' });
+  assert.equal(tip(), human);
+  assert.ok(!f.calls().some(args => ['create', 'edit', 'ready'].includes(args[1])));
+  // Recover after a successful push whose PR creation failed in a previous run.
+  publish('1.1');
+  assert.equal(tip(), human);
+  assert.ok(f.calls().some(args => args[1] === 'create' && args.includes('--draft')));
+  publish('1.1', { CLOSED_SHA: human });
+  assert.equal(tip(), human);
+  assert.ok(!f.calls().some(args => args[1] === 'create'));
+  const body = 'Daily compatibility checks passed with app 1.0 and core 1.1: old run\n\nMaintainer notes';
+  publish('1.2', { NUMBER: '9', APP_VERSION: '1.1', BODY: body });
   git('fetch', 'origin', 'bot/herdr-update');
   assert.equal(git('rev-parse', 'FETCH_HEAD^'), git('rev-parse', 'origin/master'));
-  assert.ok(!f.calls().some(args => ['create', 'edit', 'ready'].includes(args[1])));
+  const edit = f.calls().find(args => args[1] === 'edit');
+  assert.equal(edit[edit.indexOf('--title') + 1], 'Move to Herdr 1.1');
+  assert.equal(edit[edit.indexOf('--body') + 1], body.replace('app 1.0 and core 1.1: old run',
+    'app 1.1 and core 1.2: https://example.invalid/run'));
+  assert.ok(!f.calls().some(args => ['create', 'ready'].includes(args[1])));
   const updated = tip(); publish('1.1', { CLOSED_SHA: human });
   assert.equal(tip(), updated);
   assert.ok(!f.calls().some(args => args[1] === 'create'));

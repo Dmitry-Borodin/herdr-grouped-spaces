@@ -15,15 +15,6 @@ if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/master)" ]; then
   echo 'skipped=true' >>"$GITHUB_OUTPUT"
   exit 0
 fi
-remote="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
-pins="$(awk '$1 == "app" || $1 == "core"' .herdr-version)"
-if [ -n "$remote" ]; then
-  git fetch origin "$remote"
-  if [ "$(git show "$remote:.herdr-version" | awk '$1 == "app" || $1 == "core"')" = "$pins" ]; then
-    echo '::notice::The bot branch already pins this release; leaving it and its PR untouched'
-    exit 0
-  fi
-fi
 # Closing an unmerged PR declines that app/core pair, even after the bot branch moves on.
 closed="$(gh pr list --state closed --head "$branch" --limit 100 \
   --json headRefOid,mergedAt --jq '.[] | select(.mergedAt == null) | .headRefOid // empty')"
@@ -35,13 +26,29 @@ for sha in $closed; do
     exit 0
   fi
 done
-git add -- base mods layouts .herdr-version README.md
-git commit -m "$title"
-git push --force-with-lease="refs/heads/$branch:$remote" origin "HEAD:refs/heads/$branch"
+remote="$(git ls-remote --heads origin "refs/heads/$branch" | cut -f1)"
+pins="$(awk '$1 == "app" || $1 == "core"' .herdr-version)"
+changed=true
+if [ -n "$remote" ]; then
+  git fetch origin "$remote"
+  if [ "$(git show "$remote:.herdr-version" | awk '$1 == "app" || $1 == "core"')" = "$pins" ]; then
+    changed=false
+  fi
+fi
+if [ "$changed" = true ]; then
+  git add -- base mods layouts .herdr-version README.md
+  git commit -m "$title"
+  git push --force-with-lease="refs/heads/$branch:$remote" origin "HEAD:refs/heads/$branch"
+fi
 number="$(gh pr list --state open --head "$branch" --json number --jq '.[0].number // empty')"
+release_line="Daily compatibility checks passed with app $APP_VERSION and core $CORE_VERSION: $RUN_URL"
 if [ -z "$number" ]; then
-  body="Daily compatibility checks passed with app $APP_VERSION and core $CORE_VERSION: $RUN_URL
+  body="$release_line
 
 The app defaults were merged with scripts/rebase-herdr.sh when the app changed; both component pins come from scripts/herdr-install.sh pin. Node tests and mod lint passed. Review the upstream changes and the PR's pinned Herdr CI before merging."
   gh pr create --draft --head "$branch" --base master --title "$title" --body "$body"
+elif [ "$changed" = true ]; then
+  body="$(gh pr view "$number" --json body --jq .body)"
+  body="$(awk -v line="$release_line" '/^Daily compatibility checks passed with app / { $0 = line } { print }' <<<"$body")"
+  gh pr edit "$number" --title "$title" --body "$body"
 fi
