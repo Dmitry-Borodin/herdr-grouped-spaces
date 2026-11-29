@@ -1,11 +1,9 @@
 name: Herdr latest
 
-# Weekly run against the newest Herdr release, so upstream changes that break the mods show up
-# before .herdr-version is bumped. Never runs on pull requests, so it cannot block them. A scheduled
-# run that does not succeed (failed, cancelled or timed out) opens or comments on an issue.
+# Daily compatibility check; only scheduled runs manage issues and the update PR.
 on:
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -26,25 +24,118 @@ jobs:
   alert:
     name: Report upstream breakage
     needs: herdr
-    if: always() && needs.herdr.result != 'success' && github.event_name == 'schedule'
+    if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     steps:
-      - name: Open or update the breakage issue
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open, update or close the breakage issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RESULT: ${{ needs.herdr.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title='Mods fail on the latest Herdr release'
-          body="The weekly run against the latest Herdr release did not succeed ($RESULT): $RUN_URL"
-          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
-            --jq "map(select(.title == \"$title\"))[0].number // empty")"
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body "$body"
+          scripts/ci-issue.sh 'Mods fail on the latest Herdr release' "$RESULT" \
+            "The daily run against the latest Herdr release finished with $RESULT: $RUN_URL"
+
+  update:
+    name: Propose the tested Herdr release
+    needs: herdr
+    if: github.event_name == 'schedule' && needs.herdr.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      - name: Compare the latest pins with the tested versions
+        id: release
+        env:
+          TESTED_APP: ${{ needs.herdr.outputs.app-version }}
+          TESTED_CORE: ${{ needs.herdr.outputs.core-version }}
+          BOT_APP_ID: ${{ secrets.HERDR_BOT_APP_ID }}
+          BOT_PRIVATE_KEY: ${{ secrets.HERDR_BOT_PRIVATE_KEY }}
+        run: |
+          mkdir -p .build
+          scripts/herdr-install.sh pin >.build/latest.pin
+          app="$(awk '$1 == "app" { print $2 }' .build/latest.pin)"
+          core="$(awk '$1 == "core" { print $2 }' .build/latest.pin)"
+          # A release published since the smoke job must wait for its own green run.
+          if [ "$app" != "$TESTED_APP" ] || [ "$core" != "$TESTED_CORE" ]; then
+            echo 'latest changed since the compatibility check; wait for the next daily run' >&2
+            exit 1
+          fi
+          printf 'app=%s\ncore=%s\n' "$app" "$core" >>"$GITHUB_OUTPUT"
+          if [ "$app" != "$(awk '$1 == "app" { print $2 }' .herdr-version)" ] ||
+             [ "$core" != "$(awk '$1 == "core" { print $2 }' .herdr-version)" ]; then
+            echo 'changed=true' >>"$GITHUB_OUTPUT"
+          fi
+          if [ -n "$BOT_APP_ID" ] && [ -n "$BOT_PRIVATE_KEY" ]; then
+            echo 'bot=true' >>"$GITHUB_OUTPUT"
+          fi
+      - name: Rebase the mod and validate the proposed pins
+        if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
+        env:
+          APP_VERSION: ${{ steps.release.outputs.app }}
+        run: |
+          if [ "$APP_VERSION" != "$(awk '$1 == "app" { print $2 }' .herdr-version)" ]; then
+            scripts/rebase-herdr.sh "$APP_VERSION"
+          fi
+          # Also handles core-only releases and an app whose core_min increased.
+          awk 'FNR == NR { lines[$1] = $0; next }
+            $1 in lines { $0 = lines[$1] } { print }' .build/latest.pin .herdr-version >.build/new.pin
+          mv .build/new.pin .herdr-version
+          scripts/run-tests.sh
+          node scripts/lint.mjs
+      - name: Create a repository-scoped App token
+        id: bot
+        if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.HERDR_BOT_APP_ID }}
+          private-key: ${{ secrets.HERDR_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open or update the draft PR
+        if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ steps.release.outputs.app }}
+          CORE_VERSION: ${{ steps.release.outputs.core }}
+        run: scripts/herdr-update-pr.sh
+      - name: Report update availability or failure
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATUS: ${{ job.status }}
+          CHANGED: ${{ steps.release.outputs.changed }}
+          BOT: ${{ steps.release.outputs.bot }}
+          APP_VERSION: ${{ steps.release.outputs.app }}
+          CORE_VERSION: ${{ steps.release.outputs.core }}
+        run: |
+          title='Herdr release update needs attention'
+          if [ "$STATUS" != success ]; then
+            scripts/ci-issue.sh "$title" failure \
+              "The automatic Herdr update failed (possibly a rebase conflict). Inspect the run before retrying: $RUN_URL"
+          elif [ "$CHANGED" = true ] && [ "$BOT" != true ]; then
+            scripts/ci-issue.sh "$title" failure \
+              "New Herdr available: app $APP_VERSION, core $CORE_VERSION. The latest checks passed. Configure HERDR_BOT_APP_ID and HERDR_BOT_PRIVATE_KEY for an installed GitHub App with Contents and Pull requests write permissions to enable draft PRs: $RUN_URL"
           else
-            gh issue create --title "$title" --body "$body"
+            scripts/ci-issue.sh "$title" success "The Herdr pins are current or a draft update PR is available: $RUN_URL"
           fi
