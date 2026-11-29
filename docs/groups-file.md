@@ -16,8 +16,7 @@ spaces on that machine. The path is always under `$HOME/.config`; `XDG_CONFIG_HO
 
 The mod reads the file when the sidebar starts, when that machine's spaces or their folders
 change, when the machine reconnects, and every minute while the window is in front. A read that
-fails (the machine is unreachable, or the file is over Herdr's 1 MiB read limit) keeps the groups
-from the last good read.
+fails keeps the groups from the last good read ([Errors](#errors)).
 
 ## Example
 
@@ -107,10 +106,16 @@ problem is ignored, and that machine's sidebar looks exactly like Herdr's shippe
 | Status | When | What the sidebar shows |
 |---|---|---|
 | missing | No file. | No groups. A dim `i` beside the `+` names the path, only when no machine has a usable file. |
-| invalid | Not JSON, wrong shapes, duplicate ids, over a limit, or a bad `schema` or `compatible` ([Versioning](#versioning)). | No groups on that machine; the `i` tooltip lists the problems. |
+| invalid | Not JSON, wrong shapes, duplicate ids, over a count or length limit, or a bad `schema` or `compatible` ([Versioning](#versioning)). | No groups on that machine; the `i` tooltip lists the problems. |
 | unsupported | `schema` is above `1` and `compatible` is missing or above `1`. | No groups on that machine; the `i` tooltip names the schema. |
 
-Limits: the file is at most 256 KiB, 200 groups, 64 folders and 500 space ids per group.
+A file Herdr cannot read, because it is over the size limit below or its machine is unreachable,
+gets no status: the sidebar keeps the groups from the last good read.
+
+Limits: the file is at most 1 MiB of UTF-8; 200 groups; per group 64 folders and 500 space ids;
+a space id is at most 256 characters and a path at most 4096. Lengths count Unicode code points.
+The JSON Schema states the same limits for tools: `x-maxBytes` (the file's UTF-8 bytes),
+`maxItems`, `maxLength`, and the id `pattern` (including its 64-character cap).
 
 ## Versioning
 

@@ -5,9 +5,12 @@
 export const SCHEMA = 1;
 // Relative to the home folder of the machine that owns the spaces.
 export const FILE = ".config/herdr-grouped-spaces/groups.json";
-export const LIMITS = { bytes: 256 * 1024, groups: 200, folders: 64, spaces: 500, title: 80 };
+// The limits docs/groups.schema.json states (x-maxBytes, maxItems, maxLength, the id pattern); a
+// test keeps them equal. bytes is Herdr's readTextFile limit: a larger file fails to read, and the
+// last good groups stay.
+export const LIMITS = { bytes: 1024 * 1024, groups: 200, folders: 64, spaces: 500, title: 80, spaceId: 256, path: 4096 };
 
-const ID = /^[A-Za-z0-9._-]{1,64}$/;
+export const ID = /^[A-Za-z0-9._-]{1,64}$/;
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 // Herdr's theme color names (herdr.d.ts, theme()).
 export const THEME_COLORS = Object.freeze([
@@ -22,7 +25,9 @@ const isColor = (v) => typeof v === "string" && (HEX.test(v) || NAME.test(v));
 const knownColor = (v) => (HEX.test(v) || THEME_COLORS.includes(v) ? v : null);
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isPath = (v) => typeof v === "string" && v.startsWith("/") && v.length <= 4096 && !v.includes("\0");
+// At most n characters, counted in code points as JSON Schema's maxLength does.
+const fits = (s, n) => s.length <= n || [...s].length <= n;
+const isPath = (v) => typeof v === "string" && v.startsWith("/") && fits(v, LIMITS.path) && !v.includes("\0");
 // "/srv/a/" and "/srv/a" are one folder; "/" stays "/".
 const trim = (path) => path.replace(/\/+$/, "") || "/";
 // The machine a row or space lives on, as a key: "" for this computer.
@@ -46,7 +51,7 @@ const invalid = (problems) => ({ status: "invalid", problems });
 export function parseGroups(text) {
   if (text === null || text === undefined) return { status: "missing", problems: [] };
   if (typeof text !== "string") return invalid(["the file is not text"]);
-  if (text.length > LIMITS.bytes || utf8Length(text) > LIMITS.bytes) return invalid(["the file is larger than 256 KiB"]);
+  if (text.length > LIMITS.bytes || utf8Length(text) > LIMITS.bytes) return invalid(["the file is larger than 1 MiB"]);
   let doc;
   try {
     doc = JSON.parse(text.replace(/^\uFEFF/, ""));
@@ -111,7 +116,7 @@ function parseGroup(g, at, problems) {
     return value;
   };
   const folders = list("folders", LIMITS.folders, isPath, "an absolute path (no ~)");
-  const spaces = list("spaces", LIMITS.spaces, (v) => typeof v === "string" && v.length > 0 && v.length <= 256, "a space id");
+  const spaces = list("spaces", LIMITS.spaces, (v) => typeof v === "string" && v.length > 0 && fits(v, LIMITS.spaceId), "a space id");
   if (folders && spaces && !folders.length && !spaces.length) problems.push(`${at}: needs at least one entry in folders or spaces`);
   if (problems.length > before) return typeof g.id === "string" ? { id: g.id } : null;
   const trimmed = folders.map(trim);
