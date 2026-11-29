@@ -56,10 +56,10 @@ shipped layouts are read-only, so installing the mod alone changes nothing.
 In a terminal inside Herdr, ask your coding agent:
 
 ```
-Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/subyard/herdr-grouped-spaces
+Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmitry-Borodin/herdr-grouped-spaces
 ```
 
-(`herdr.dev/layouts/subyard/herdr-grouped-spaces` once the gallery lists it.) Herdr's guide has
+(`herdr.dev/layouts/Dmitry-Borodin/herdr-grouped-spaces` once the gallery lists it.) Herdr's guide has
 the agent read the files, report what the mod accesses, copy them without overwriting existing
 names, run `herdr-app check` and switch to the layout.
 
@@ -116,7 +116,7 @@ The mod is installed only on the desktop; a remote machine needs just the file. 
 agent write it, ask it in a terminal on the machine that owns the spaces, saying how to group:
 
 ```
-Read https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
+Read https://github.com/Dmitry-Borodin/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
 the groups file on this machine: one group per project folder under /srv/work.
 ```
 
