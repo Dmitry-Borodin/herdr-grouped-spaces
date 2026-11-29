@@ -67,8 +67,7 @@ jobs:
         env:
           TESTED_APP: ${{ needs.herdr.outputs.app-version }}
           TESTED_CORE: ${{ needs.herdr.outputs.core-version }}
-          BOT_APP_ID: ${{ secrets.HERDR_BOT_APP_ID }}
-          BOT_PRIVATE_KEY: ${{ secrets.HERDR_BOT_PRIVATE_KEY }}
+          HAS_BOT: ${{ secrets.HERDR_BOT_CLIENT_ID != '' && secrets.HERDR_BOT_PRIVATE_KEY != '' }}
         run: |
           mkdir -p .build
           scripts/herdr-install.sh pin >.build/latest.pin
@@ -76,15 +75,16 @@ jobs:
           core="$(awk '$1 == "core" { print $2 }' .build/latest.pin)"
           # A release published since the smoke job must wait for its own green run.
           if [ "$app" != "$TESTED_APP" ] || [ "$core" != "$TESTED_CORE" ]; then
-            echo 'latest changed since the compatibility check; wait for the next daily run' >&2
-            exit 1
+            echo '::notice::latest changed since the compatibility check; wait for the next daily run'
+            echo 'skipped=true' >>"$GITHUB_OUTPUT"
+            exit 0
           fi
           printf 'app=%s\ncore=%s\n' "$app" "$core" >>"$GITHUB_OUTPUT"
           if [ "$app" != "$(awk '$1 == "app" { print $2 }' .herdr-version)" ] ||
              [ "$core" != "$(awk '$1 == "core" { print $2 }' .herdr-version)" ]; then
             echo 'changed=true' >>"$GITHUB_OUTPUT"
           fi
-          if [ -n "$BOT_APP_ID" ] && [ -n "$BOT_PRIVATE_KEY" ]; then
+          if [ "$HAS_BOT" = true ]; then
             echo 'bot=true' >>"$GITHUB_OUTPUT"
           fi
       - name: Rebase the mod and validate the proposed pins
@@ -106,11 +106,12 @@ jobs:
         if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.HERDR_BOT_APP_ID }}
+          client-id: ${{ secrets.HERDR_BOT_CLIENT_ID }}
           private-key: ${{ secrets.HERDR_BOT_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-      - name: Open or update the draft PR
+      - name: Publish the release PR when needed
+        id: publish
         if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
@@ -119,7 +120,7 @@ jobs:
           CORE_VERSION: ${{ steps.release.outputs.core }}
         run: scripts/herdr-update-pr.sh
       - name: Report update availability or failure
-        if: always()
+        if: always() && steps.release.outputs.skipped != 'true' && steps.publish.outputs.skipped != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -134,8 +135,8 @@ jobs:
             scripts/ci-issue.sh "$title" failure \
               "The automatic Herdr update failed (possibly a rebase conflict). Inspect the run before retrying: $RUN_URL"
           elif [ "$CHANGED" = true ] && [ "$BOT" != true ]; then
-            scripts/ci-issue.sh "$title" failure \
-              "New Herdr available: app $APP_VERSION, core $CORE_VERSION. The latest checks passed. Configure HERDR_BOT_APP_ID and HERDR_BOT_PRIVATE_KEY for an installed GitHub App with Contents and Pull requests write permissions to enable draft PRs: $RUN_URL"
+            scripts/ci-issue.sh "$title" available \
+              "New Herdr available: app $APP_VERSION, core $CORE_VERSION. The latest checks passed. Configure HERDR_BOT_CLIENT_ID and HERDR_BOT_PRIVATE_KEY for an installed GitHub App with Contents and Pull requests write permissions to enable draft PRs: $RUN_URL"
           else
-            scripts/ci-issue.sh "$title" success "The Herdr pins are current or a draft update PR is available: $RUN_URL"
+            scripts/ci-issue.sh "$title" success "The Herdr update check completed successfully: $RUN_URL"
           fi

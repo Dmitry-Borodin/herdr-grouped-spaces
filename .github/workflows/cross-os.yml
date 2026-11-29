@@ -8,6 +8,10 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .herdr-version
+      - scripts/lib.sh
+      - scripts/herdr-check.sh
+      - tests/**
       - mods/grouped-spaces/grouping.js
       - mods/grouped-spaces/main.js
       - install.sh

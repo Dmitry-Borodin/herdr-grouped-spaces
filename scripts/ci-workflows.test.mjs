@@ -1,99 +1,84 @@
-// Exercise issue reconciliation and bot branch updates without a network or GitHub credentials.
+// Exercise the Ubuntu CI helpers without network access or GitHub credentials.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const scripts = import.meta.dirname;
-// These helpers are used only by the Ubuntu issue/update jobs, including in Cross-OS.
 const linuxJob = { skip: process.platform !== 'linux' };
-function fixture() {
+function fixture(t) {
   const dir = mkdtempSync('/tmp/herdr-ci-');
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'bin'));
   const log = join(dir, 'gh.log');
   writeFileSync(log, '');
-  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
+  writeFileSync(join(dir, 'bin/gh'), `#!/usr/bin/env node
+const fs = require('node:fs'), args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify(args) + '\\n');
-if (args[1] === 'list') process.stdout.write(process.env.NUMBER || '');
-if (args[1] === 'view') process.stdout.write(process.env.DRAFT || 'true');
+if (args[0] === 'api') process.stdout.write(process.env.ISSUES || '[]');
+if (args[1] === 'list') process.stdout.write(args.includes('closed') ? process.env.CLOSED_SHA || '' : process.env.NUMBER || '');
 `, { mode: 0o755 });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CALL_LOG: log,
-    // The fixtures never need credentials inherited from the developer's session.
-    GH_TOKEN: '', GITHUB_TOKEN: '', GIT_CONFIG_COUNT: '0' };
-  return { dir, env, calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse),
-    clear: () => writeFileSync(log, '') };
-}
-function run(file, args, cwd, env) {
-  return execFileSync(file, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, CALL_LOG: log,
+    GH_TOKEN: '', GITHUB_TOKEN: '', GIT_CONFIG_COUNT: '0', GITHUB_OUTPUT: join(dir, 'outputs') };
+  const run = (file, args, cwd = dir, extra = {}) => execFileSync(file, args,
+    { cwd, env: { ...env, ...extra }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return { dir, run, clear: () => writeFileSync(log, ''),
+    calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
 }
 
-test('recurring issues create, comment, close and leave a healthy run alone', linuxJob, () => {
-  const f = fixture();
-  const issue = (result, number = '') => {
+test('CI issues are bot-owned; availability opens once and recovery closes', linuxJob, t => {
+  const f = fixture(t);
+  const issue = (result, login = '') => {
     f.clear();
-    run('bash', [join(scripts, 'ci-issue.sh'), 'Herdr update', result, 'Run URL'], f.dir, { ...f.env, NUMBER: number });
-    return f.calls().map(args => args.slice(0, 2).join(' '));
+    f.run('bash', [join(import.meta.dirname, 'ci-issue.sh'), 'Herdr update', result, 'Run URL'], f.dir,
+      { ISSUES: JSON.stringify([{ number: 7, title: 'Herdr update', user: { login } }]) });
+    return f.calls().slice(1).map(args => args.slice(0, 2).join(' '));
   };
-  assert.deepEqual(issue('failure'), ['issue list', 'issue create']);
-  assert.deepEqual(issue('cancelled', '7'), ['issue list', 'issue comment']);
-  assert.deepEqual(issue('success', '7'), ['issue list', 'issue close']);
-  assert.deepEqual(issue('success'), ['issue list']);
+  assert.deepEqual(issue('failure', 'maintainer'), ['issue create']);
+  assert.deepEqual(issue('failure', 'github-actions[bot]'), ['issue comment']);
+  assert.deepEqual(issue('available'), ['issue create']);
+  assert.deepEqual(issue('available', 'github-actions[bot]'), []);
+  assert.deepEqual(issue('success', 'github-actions[bot]'), ['issue close']);
+  assert.deepEqual(issue('success', 'maintainer'), []);
 });
 
-test('bot updates preserve history, avoid duplicate commits and keep PRs draft', linuxJob, () => {
-  const f = fixture();
-  const origin = join(f.dir, 'origin.git');
-  const repo = join(f.dir, 'repo');
-  const git = (...args) => run('git', args, repo, f.env);
-  run('git', ['init', '--bare', '--initial-branch=master', origin], f.dir, f.env);
-  run('git', ['clone', origin, repo], f.dir, f.env);
-  git('config', 'user.name', 'Test');
-  git('config', 'user.email', 'test@example.invalid');
+test('release PRs preserve matching pins and human edits, and honor declined versions', linuxJob, t => {
+  const f = fixture(t), origin = join(f.dir, 'origin.git'), repo = join(f.dir, 'repo');
+  f.run('git', ['init', '--bare', '--initial-branch=master', origin]);
+  f.run('git', ['clone', origin, repo]);
+  const git = (...args) => f.run('git', args, repo);
+  git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.invalid');
   for (const dir of ['base', 'mods', 'layouts']) {
-    mkdirSync(join(repo, dir));
-    writeFileSync(join(repo, dir, 'fixture'), 'base\n');
+    mkdirSync(join(repo, dir)); writeFileSync(join(repo, dir, 'fixture'), 'base\n');
   }
   writeFileSync(join(repo, 'README.md'), 'fixture\n');
   writeFileSync(join(repo, '.herdr-version'), 'app 1.0\ncore 1.0\n');
-  git('add', '.');
-  git('commit', '-m', 'Initial fixture');
-  git('push', 'origin', 'master');
-  const publish = (core, number = '', draft = 'true') => {
-    writeFileSync(join(repo, '.herdr-version'), `app 1.0\ncore ${core}\n`);
-    f.clear();
-    run('bash', [resolve(scripts, 'herdr-update-pr.sh')], repo, {
-      ...f.env, APP_VERSION: '1.0', CORE_VERSION: core, RUN_URL: 'https://example.invalid/run',
-      NUMBER: number, DRAFT: draft,
-    });
+  git('add', '.'); git('commit', '-m', 'Initial fixture'); git('push', 'origin', 'master');
+  const tip = () => git('ls-remote', origin, 'refs/heads/bot/herdr-update').split(/\s/)[0];
+  const publish = (core, extra = {}, source = 'origin/master') => {
+    git('checkout', '--force', '-B', 'candidate', source);
+    writeFileSync(join(repo, '.herdr-version'), `app 1.0\ncore ${core}\n`); f.clear();
+    return f.run('bash', [join(import.meta.dirname, 'herdr-update-pr.sh')], repo,
+      { APP_VERSION: '1.0', CORE_VERSION: core, RUN_URL: 'https://example.invalid/run', ...extra });
   };
   publish('1.1');
-  const first = git('ls-remote', origin, 'refs/heads/bot/herdr-update').split(/\s/)[0];
-  assert.ok(f.calls().some(args => args[0] === 'pr' && args[1] === 'create' && args.includes('--draft')));
-  publish('1.1', '9');
-  assert.equal(git('ls-remote', origin, 'refs/heads/bot/herdr-update').split(/\s/)[0], first);
-  assert.ok(f.calls().some(args => args[1] === 'edit'));
-  assert.ok(!f.calls().some(args => args[1] === 'ready'));
-  publish('1.2', '9', 'false');
+  assert.ok(f.calls().some(args => args[1] === 'create' && args.includes('--draft')));
+  git('fetch', 'origin', 'bot/herdr-update'); git('checkout', '--detach', 'FETCH_HEAD');
+  writeFileSync(join(repo, 'README.md'), 'maintainer follow-up\n');
+  git('commit', '-am', 'Follow up'); git('push', 'origin', 'HEAD:bot/herdr-update');
+  const human = tip(); publish('1.1');
+  assert.equal(tip(), human); assert.deepEqual(f.calls(), []);
+  publish('1.2', { NUMBER: '9' });
   git('fetch', 'origin', 'bot/herdr-update');
-  const second = git('rev-parse', 'FETCH_HEAD');
-  assert.equal(git('rev-parse', `${second}^`), first);
-  assert.equal(git('show', `${second}:.herdr-version`), 'app 1.0\ncore 1.2');
-  assert.ok(f.calls().some(args => args[1] === 'ready' && args.includes('--undo')));
-  // A compatibility check of an old master must never publish over a newer master.
-  git('reset', '--hard', 'origin/master');
+  assert.equal(git('rev-parse', 'FETCH_HEAD^'), git('rev-parse', 'origin/master'));
+  assert.ok(!f.calls().some(args => ['create', 'edit', 'ready'].includes(args[1])));
+  const updated = tip(); publish('1.1', { CLOSED_SHA: human });
+  assert.equal(tip(), updated);
+  assert.ok(!f.calls().some(args => args[1] === 'create'));
+  git('checkout', '--force', '-B', 'advance', 'origin/master');
   writeFileSync(join(repo, 'README.md'), 'new master\n');
-  git('add', 'README.md');
-  git('commit', '-m', 'Advance master');
-  git('push', 'origin', 'master');
-  git('checkout', '--detach', 'HEAD^');
-  assert.throws(() => publish('1.3', '9'), /master changed since the compatibility check/);
-  git('checkout', 'master');
-  publish('1.4', '9');
-  git('fetch', 'origin', 'bot/herdr-update');
-  assert.equal(git('merge-base', 'FETCH_HEAD', 'origin/master'), git('rev-parse', 'origin/master'));
-  assert.equal(git('rev-parse', 'FETCH_HEAD^'), second);
+  git('commit', '-am', 'Advance master'); git('push', 'origin', 'HEAD:master');
+  assert.match(publish('1.3', {}, 'origin/master^'), /::notice::master changed/);
+  assert.match(readFileSync(join(f.dir, 'outputs'), 'utf8'), /skipped=true/);
+  assert.deepEqual(f.calls(), []);
 });
