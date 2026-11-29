@@ -133,9 +133,6 @@ values this page reads as absent (so far only `color`). Anything else (a new req
 meaning or shape, a value an old reader would reject or misread) is a new `schema`; a file in it
 sets `compatible` to the oldest schema that still reads it correctly, or leaves it out.
 
-Installs before `compatible` was introduced read any schema other than 1 as unsupported and a new
-color name as invalid.
-
 ## Writing the file
 
 - Write atomically: write a temporary file in the same directory, then rename it over

@@ -113,8 +113,14 @@ are in [docs/groups-file.md](docs/groups-file.md), with a [JSON Schema](docs/gro
 ```
 
 The mod is installed only on the desktop; a remote machine needs just the file. To have a coding
-agent write it, run the [agent prompt](docs/groups-file.md#with-a-coding-agent) in a terminal on
-the machine that owns the spaces. [Subyard](https://github.com/subyard/subyard) is one tool that
+agent write it, ask it in a terminal on the machine that owns the spaces, saying how to group:
+
+```
+Read https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
+the groups file on this machine: one group per project folder under /srv/work.
+```
+
+[Subyard](https://github.com/subyard/subyard) is one tool that
 writes the file for the projects it manages; it is not required.
 
 ## Fallback and troubleshooting
