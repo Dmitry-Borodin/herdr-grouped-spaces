@@ -2,7 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups.schema.json",
   "title": "Grouped Spaces groups file, schema 1",
-  "description": "$HOME/.config/herdr-grouped-spaces/groups.json; see docs/groups-file.md. The mod also limits the file to 256 KiB. Describes the files a schema 1 reader uses: schema 1, or a newer schema with compatible 1 (see Versioning in that page).",
+  "description": "$HOME/.config/herdr-grouped-spaces/groups.json; see docs/groups-file.md. x-maxBytes is the size limit of the whole file in bytes (1 MiB). Describes the files a schema 1 reader uses: schema 1, or a newer schema with compatible 1 (see Versioning in that page).",
+  "x-maxBytes": 1048576,
   "type": "object",
   "required": [
     "schema",

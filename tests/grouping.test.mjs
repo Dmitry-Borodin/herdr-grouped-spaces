@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { FILE, LIMITS, SCHEMA, THEME_COLORS, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
+import { FILE, ID, LIMITS, SCHEMA, THEME_COLORS, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const ok = (groups) => {
@@ -106,7 +106,12 @@ test("schema and compatible must be in range", () => {
 
 test("size and count limits", () => {
   const big = JSON.stringify({ schema: 1, groups: [], pad: "x".repeat(LIMITS.bytes) });
-  assert.deepEqual(parseGroups(big), { status: "invalid", problems: ["the file is larger than 256 KiB"] });
+  assert.deepEqual(parseGroups(big), { status: "invalid", problems: ["the file is larger than 1 MiB"] });
+  // Herdr reads up to 1 MiB inclusive; a file of exactly that size is used.
+  const head = '{"schema":1,"groups":[],"pad":"';
+  const exact = head + "x".repeat(1024 * 1024 - head.length - 2) + '"}';
+  assert.equal(exact.length, 1024 * 1024);
+  assert.equal(parseGroups(exact).status, "ok");
   // Counted in UTF-8 bytes, not characters.
   const wide = JSON.stringify({ schema: 1, groups: [], pad: "é".repeat(LIMITS.bytes / 2) });
   assert.ok(wide.length < LIMITS.bytes);
@@ -241,10 +246,29 @@ test("the JSON Schema in docs states the same limits", () => {
   assert.equal(schema.properties.schema.minimum, 1);
   assert.equal(schema.properties.compatible.const, SCHEMA);
   assert.deepEqual(schema.anyOf, [{ properties: { schema: { const: SCHEMA } } }, { required: ["compatible"] }]);
+  assert.equal(schema["x-maxBytes"], LIMITS.bytes);
   assert.equal(schema.properties.groups.maxItems, LIMITS.groups);
   assert.equal(group.folders.maxItems, LIMITS.folders);
   assert.equal(group.spaces.maxItems, LIMITS.spaces);
   assert.equal(group.title.maxLength, LIMITS.title);
+  assert.equal(group.id.pattern, ID.source);
+  assert.equal(group.spaces.items.maxLength, LIMITS.spaceId);
+  assert.equal(schema.$defs.path.maxLength, LIMITS.path);
+  // What the mod enforces at each of those limits.
+  const status = (g) => parseGroups(JSON.stringify({ schema: 1, groups: [g] })).status;
+  assert.equal(status({ id: "a".repeat(64), folders: ["/a"] }), "ok");
+  assert.equal(status({ id: "a".repeat(65), folders: ["/a"] }), "invalid");
+  assert.equal(status({ id: "a", spaces: ["s".repeat(LIMITS.spaceId)] }), "ok");
+  assert.equal(status({ id: "a", spaces: ["s".repeat(LIMITS.spaceId + 1)] }), "invalid");
+  assert.equal(status({ id: "a", folders: ["/" + "p".repeat(LIMITS.path - 1)] }), "ok");
+  assert.equal(status({ id: "a", folders: ["/" + "p".repeat(LIMITS.path)] }), "invalid");
+  // Lengths count code points, as maxLength does: an emoji is one character, two UTF-16 units.
+  assert.equal(status({ id: "a", spaces: ["😀".repeat(LIMITS.spaceId)] }), "ok");
+  assert.equal(status({ id: "a", spaces: ["😀".repeat(LIMITS.spaceId + 1)] }), "invalid");
+  const wide = (n) => "/" + "a".repeat(n - 2) + "😀";
+  assert.equal(status({ id: "a", folders: [wide(LIMITS.path)], main: wide(LIMITS.path) }), "ok");
+  assert.equal(status({ id: "a", folders: [wide(LIMITS.path + 1)] }), "invalid");
+  assert.equal(status({ id: "a", folders: ["/a"], main: wide(LIMITS.path + 1) }), "invalid");
 });
 
 test("colors: #rrggbb and Herdr's theme names only", () => {
