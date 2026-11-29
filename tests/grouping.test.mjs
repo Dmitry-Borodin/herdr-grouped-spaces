@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { FILE, ID, LIMITS, SCHEMA, THEME_COLORS, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
+import { ABSOLUTE, FILE, ID, SCHEMA, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const ok = (groups) => {
@@ -24,6 +24,7 @@ test("a valid file parses with defaults filled in and unknown fields ignored", (
       { id: "tools", title: "tools", color: null, main: "/home/dev/tools", folders: ["/home/dev/tools"], spaces: [] },
       { id: "pinned.only", title: "pinned.only", color: "#a1b2c3", main: null, folders: [], spaces: ["s-1"] },
     ],
+    problems: [],
   });
 });
 
@@ -31,100 +32,58 @@ test("a missing file is missing, not invalid", () => {
   assert.deepEqual(parseGroups(null), { status: "missing", problems: [] });
 });
 
-test("bad JSON, a non-object and a byte-order mark", () => {
+test("the file as a whole: bad JSON, a non-object, schema and groups; a byte-order mark is fine", () => {
   assert.deepEqual(parseGroups(fixture("bad-json.json")), { status: "invalid", problems: ["the file is not valid JSON"] });
   assert.deepEqual(parseGroups("[]"), { status: "invalid", problems: ["the file is not a JSON object"] });
-  assert.equal(parseGroups("﻿" + fixture("valid.json")).status, "ok");
-});
-
-test("wrong shapes list every problem in file order", () => {
-  assert.deepEqual(parseGroups(fixture("bad-shapes.json")), {
-    status: "invalid",
-    problems: [
-      "groups[0]: must be an object",
-      "groups[1].id: missing",
-      "groups[1].title: must be a string of up to 80 characters",
-      "groups[1].color: must be a theme color name or #rrggbb",
-      "groups[1].folders: must be an array",
-      "groups[2].id: must match [A-Za-z0-9._-]{1,64}",
-      "groups[2].main: must be an absolute path (no ~)",
-      "groups[2].folders[0]: must be an absolute path (no ~)",
-      "groups[2].spaces[0]: must be a space id",
-      "groups[3]: needs at least one entry in folders or spaces",
-      "groups[4].title: must be a string of up to 80 characters",
-    ],
+  assert.equal(parseGroups("\uFEFF" + fixture("valid.json")).status, "ok");
+  assert.deepEqual(parseGroups(fixture("no-schema.json")), { status: "invalid", problems: ["schema: missing", "groups: must be an array"] });
+  assert.deepEqual(parseGroups('{"schema":1}').problems, ["groups: missing"]);
+  for (const schema of ['"1"', "0", "1.5", "null"]) {
+    assert.deepEqual(parseGroups(`{"schema":${schema},"groups":[]}`).problems, ["schema: must be 1"], schema);
+  }
+  assert.deepEqual(parseGroups(fixture("schema-2.json")), {
+    status: "invalid", problems: ["schema 2 is not supported; this version reads schema 1", "groups: must be an array"],
   });
-  assert.deepEqual(parseGroups(fixture("no-schema.json")).problems, ["schema: missing", "groups: must be an array"]);
-  assert.deepEqual(parseGroups('{"schema":"1","groups":[]}').problems, ["schema: must be an integer of at least 1"]);
+  assert.deepEqual(parseGroups('{"schema":3,"groups":[]}').problems, ["schema 3 is not supported; this version reads schema 1"]);
+  assert.deepEqual(parseGroups('{"schema":1,"groups":[],"later":{"x":1}}'), { status: "ok", groups: [], problems: [] });
 });
 
-test("duplicate ids name the first use", () => {
-  assert.deepEqual(parseGroups(fixture("duplicate-ids.json")), {
-    status: "invalid",
-    problems: ['groups[2].id: "a" is already used by groups[0]'],
-  });
-});
-
-test("a newer schema without a compatible schema 1 is unsupported whatever its shape", () => {
-  const unsupported = { status: "unsupported", problems: ["schema 2 is not supported; this version reads schema 1"] };
-  assert.deepEqual(parseGroups(fixture("schema-2.json")), unsupported);
-  assert.deepEqual(parseGroups('{"schema":2,"compatible":2,"groups":"later"}'), unsupported);
-  assert.deepEqual(parseGroups('{"schema":3,"compatible":2}').problems, ["schema 3 is not supported; this version reads schema 1"]);
-});
-
-test("a newer schema compatible with schema 1 shows what schema 1 understands", () => {
-  assert.deepEqual(parseGroups(fixture("v2-compatible.json")), {
-    status: "ok",
-    groups: [
-      { id: "acme", title: "Acme", color: null, main: "/srv/work/acme/src", folders: ["/srv/work/acme"], spaces: [] },
-      { id: "tools", title: "tools", color: "ansi2", main: null, folders: [], spaces: ["s-1"] },
-    ],
-    notice: "written for schema 2; showing what schema 1 understands",
-  });
-  // Known fields are still checked strictly.
-  assert.deepEqual(parseGroups('{"schema":2,"compatible":1,"groups":[{"id":"a","folders":"/a"}]}'), {
-    status: "invalid",
-    problems: ["groups[0].folders: must be an array"],
-  });
-  // Schema 1 may say so too; no notice then.
-  assert.deepEqual(parseGroups('{"schema":1,"compatible":1,"groups":[]}'), { status: "ok", groups: [] });
-});
-
-test("schema and compatible must be in range", () => {
-  const problems = (doc) => parseGroups(JSON.stringify({ groups: [], ...doc })).problems;
-  const range = "compatible: must be an integer from 1 to schema";
-  assert.deepEqual(problems({ schema: 2, compatible: 0 }), [range]);
-  assert.deepEqual(problems({ schema: 2, compatible: 3 }), [range]);
-  assert.deepEqual(problems({ schema: 1, compatible: 2 }), [range]);
-  assert.deepEqual(problems({ schema: 2, compatible: 1.5 }), [range]);
-  assert.deepEqual(problems({ schema: 2, compatible: "1" }), [range]);
-  assert.deepEqual(problems({ schema: 0 }), ["schema: must be an integer of at least 1"]);
-  assert.deepEqual(problems({ schema: -1, compatible: 1 }), ["schema: must be an integer of at least 1"]);
-  assert.deepEqual(problems({ schema: 1.5, compatible: 0 }), ["schema: must be an integer of at least 1", range]);
-  assert.equal(parseGroups('{"schema":0,"compatible":1,"groups":[]}').status, "invalid");
-});
-
-test("size and count limits", () => {
-  const big = JSON.stringify({ schema: 1, groups: [], pad: "x".repeat(LIMITS.bytes) });
-  assert.deepEqual(parseGroups(big), { status: "invalid", problems: ["the file is larger than 1 MiB"] });
-  // Herdr reads up to 1 MiB inclusive; a file of exactly that size is used.
-  const head = '{"schema":1,"groups":[],"pad":"';
-  const exact = head + "x".repeat(1024 * 1024 - head.length - 2) + '"}';
-  assert.equal(exact.length, 1024 * 1024);
-  assert.equal(parseGroups(exact).status, "ok");
-  // Counted in UTF-8 bytes, not characters.
-  const wide = JSON.stringify({ schema: 1, groups: [], pad: "é".repeat(LIMITS.bytes / 2) });
-  assert.ok(wide.length < LIMITS.bytes);
-  assert.equal(parseGroups(wide).status, "invalid");
-  const many = Array.from({ length: LIMITS.groups + 1 }, (_, i) => ({ id: `g${i}`, folders: [`/g${i}`] }));
-  assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: many })).problems, ["groups: more than 200 groups"]);
-  const folders = Array.from({ length: LIMITS.folders + 1 }, (_, i) => `/f${i}`);
-  const spaces = Array.from({ length: LIMITS.spaces + 1 }, (_, i) => `s${i}`);
-  assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", folders, spaces }] })).problems, [
-    "groups[0].folders: more than 64 entries",
-    "groups[0].spaces: more than 500 entries",
+test("bad groups are skipped, one problem each, in file order; the good ones between them stay", () => {
+  const parsed = parseGroups(fixture("bad-shapes.json"));
+  assert.equal(parsed.status, "ok");
+  assert.deepEqual(parsed.groups, [
+    { id: "first", title: "first", color: null, main: "/first", folders: ["/first"], spaces: [] },
+    { id: "lenient", title: "lenient", color: null, main: "/ok", folders: ["/ok"], spaces: ["s1"] },
+    { id: "last", title: "last", color: null, main: null, folders: [], spaces: ["s2"] },
   ]);
-  assert.equal(ok([{ id: "a", folders: folders.slice(0, 64), spaces: spaces.slice(0, 500) }]).status, "ok");
+  assert.deepEqual(parsed.problems, [
+    "groups[0]: skipped, not an object",
+    "groups[2]: skipped, its id does not match [A-Za-z0-9._-]{1,64}",
+    "groups[3]: skipped, its id does not match [A-Za-z0-9._-]{1,64}",
+    'groups[4] "empty": skipped, no folder or space',
+    'groups[6]: skipped, id "first" is already used by groups[1]',
+  ]);
+  // An invalid id is never shown back: the file may come from another machine.
+  assert.ok(!parsed.problems.join("\n").includes("has space"));
+});
+
+test("the first group with an id wins, also when it is skipped", () => {
+  assert.deepEqual(parseGroups(fixture("duplicate-ids.json")).problems, ['groups[2]: skipped, id "a" is already used by groups[0]']);
+  const parsed = parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a" }, { id: "a", folders: ["/a"] }] }));
+  assert.deepEqual(parsed.groups, []);
+  assert.equal(parsed.problems.length, 2);
+});
+
+test("leniency: titles are cut to 80 characters and lose control characters; odd values read as absent", () => {
+  const [group] = ok([{ id: "a", title: `${"t".repeat(79)}😀 tail`, folders: ["/a"] }]).groups;
+  assert.equal(group.title, `${"t".repeat(79)}😀`);
+  assert.equal(ok([{ id: "a", title: "two\nlines\u202E", folders: ["/a"] }]).groups[0].title, "two lines");
+  assert.equal(ok([{ id: "a", title: "\n", folders: ["/a"] }]).groups[0].title, "a");
+  const odd = ok([{ id: "a", title: null, color: 4, main: "relative", folders: ["/a", "~/b", "", "C:relative"], spaces: "s" }]).groups[0];
+  assert.deepEqual(odd, { id: "a", title: "a", color: null, main: "/a", folders: ["/a"], spaces: [] });
+  // No count or length limits of their own: Herdr's 1 MiB read limit is the only one.
+  const many = Array.from({ length: 1000 }, (_, i) => `/f${i}`);
+  assert.equal(ok([{ id: "a", folders: many, spaces: ["s".repeat(5000)] }]).groups[0].folders.length, 1000);
 });
 
 const row = (id, folder, more = {}) => ({ id, machine: null, folder, repo: null, linked: false, tree: null, ...more });
@@ -156,6 +115,53 @@ test("matching: remote ids match with or without their machine prefix", () => {
   assert.equal(matchGroup(row("cloud/abc", "/x", { machine: "cloud" }), groups).id, "a");
   assert.equal(matchGroup(row("cloud/def", "/x", { machine: "cloud" }), groups).id, "b");
   assert.equal(matchGroup(row("abc", "/x"), groups).id, "a");
+});
+
+test("matching: an id listed by two groups goes to the earlier one, also across prefixes", () => {
+  const { groups } = ok([{ id: "a", spaces: ["cloud/x"] }, { id: "b", spaces: ["x", "y"] }, { id: "c", spaces: ["y"] }]);
+  assert.equal(matchGroup(row("cloud/x", "/", { machine: "cloud" }), groups).id, "a");
+  assert.equal(matchGroup(row("y", "/"), groups).id, "b");
+});
+
+test("matching: Windows drive and UNC paths compare with either slash and in any case; POSIX exactly", () => {
+  const drive = { id: "drive", main: "C:\\Work\\Acme\\src\\", folders: ["C:\\Work\\Acme"] };
+  const { groups } = ok([
+    drive,
+    { id: "unc", folders: ["\\\\Server\\Share\\proj"] },
+    { id: "root", folders: ["D:/"] },
+    { id: "posix", folders: ["/srv/Acme"] },
+  ]);
+  assert.equal(matchGroup(row("s", "c:/work/acme/src"), groups).id, "drive");
+  assert.equal(matchGroup(row("s", "C:\\WORK\\acme"), groups).id, "drive");
+  assert.equal(matchGroup(row("s", "C:\\Work\\Acme-old"), groups), null);
+  assert.equal(matchGroup(row("s", "\\\\server\\share\\PROJ\\x"), groups).id, "unc");
+  assert.equal(matchGroup(row("s", "D:\\anything\\deep"), groups).id, "root");
+  assert.equal(matchGroup(row("s", "/srv/Acme/x"), groups).id, "posix");
+  assert.equal(matchGroup(row("s", "/srv/acme/x"), groups), null);
+  const tree = row("w", "C:\\Users\\dev\\.herdr\\worktrees\\src\\topic", { repo: "C:/Work/Acme/src/.git", linked: true });
+  assert.equal(matchGroup(tree, groups).id, "drive");
+  const { order } = arrange([row("sub", "C:\\Work\\Acme\\docs"), row("main", "c:/work/acme/src")], { "": ok([drive]) });
+  assert.deepEqual(order, ["main", "sub"], "main matches its Windows form");
+});
+
+test("scale: a 1 MiB file of about 27,000 groups parses and matches every row by index", () => {
+  const groups = [];
+  for (let i = 0, size = 30; ; i++) {
+    const g = { id: `p${i}`, folders: [`/w/p${i}`] };
+    size += JSON.stringify(g).length + 1;
+    if (size > 1024 * 1024) break;
+    groups.push(g);
+  }
+  const text = JSON.stringify({ schema: 1, groups });
+  assert.ok(text.length <= 1024 * 1024 && groups.length > 25000, `${groups.length} groups, ${text.length} bytes`);
+  const state = parseGroups(text);
+  assert.equal(state.groups.length, groups.length);
+  const rows = Array.from({ length: 2000 }, (_, i) => row(`s${i}`, `/w/p${(i * 13) % groups.length}/src`));
+  const started = Date.now();
+  const { groupOf } = arrange(rows, { "": state });
+  // Linear matching took seconds here; the index takes milliseconds. Bounded loosely for slow runners.
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  assert.equal(groupOf.s1999.key, JSON.stringify([null, `p${(1999 * 13) % groups.length}`]));
 });
 
 test("arrange: groups in file order, unmatched rows last in shipped order", () => {
@@ -240,49 +246,22 @@ test("signature: per machine, changes with folders and with order", () => {
   assert.equal(moved.c, a.c);
 });
 
-test("the JSON Schema in docs states the same limits", () => {
+test("the JSON Schema in docs states the same rules", () => {
   const schema = JSON.parse(readFileSync(new URL("../docs/groups.schema.json", import.meta.url), "utf8"));
-  const group = schema.$defs.group.properties;
-  assert.equal(schema.properties.schema.minimum, 1);
-  assert.equal(schema.properties.compatible.const, SCHEMA);
-  assert.deepEqual(schema.anyOf, [{ properties: { schema: { const: SCHEMA } } }, { required: ["compatible"] }]);
-  assert.equal(schema["x-maxBytes"], LIMITS.bytes);
-  assert.equal(schema.properties.groups.maxItems, LIMITS.groups);
-  assert.equal(group.folders.maxItems, LIMITS.folders);
-  assert.equal(group.spaces.maxItems, LIMITS.spaces);
-  assert.equal(group.title.maxLength, LIMITS.title);
-  assert.equal(group.id.pattern, ID.source);
-  assert.equal(group.spaces.items.maxLength, LIMITS.spaceId);
-  assert.equal(schema.$defs.path.maxLength, LIMITS.path);
-  // What the mod enforces at each of those limits.
-  const status = (g) => parseGroups(JSON.stringify({ schema: 1, groups: [g] })).status;
-  assert.equal(status({ id: "a".repeat(64), folders: ["/a"] }), "ok");
-  assert.equal(status({ id: "a".repeat(65), folders: ["/a"] }), "invalid");
-  assert.equal(status({ id: "a", spaces: ["s".repeat(LIMITS.spaceId)] }), "ok");
-  assert.equal(status({ id: "a", spaces: ["s".repeat(LIMITS.spaceId + 1)] }), "invalid");
-  assert.equal(status({ id: "a", folders: ["/" + "p".repeat(LIMITS.path - 1)] }), "ok");
-  assert.equal(status({ id: "a", folders: ["/" + "p".repeat(LIMITS.path)] }), "invalid");
-  // Lengths count code points, as maxLength does: an emoji is one character, two UTF-16 units.
-  assert.equal(status({ id: "a", spaces: ["😀".repeat(LIMITS.spaceId)] }), "ok");
-  assert.equal(status({ id: "a", spaces: ["😀".repeat(LIMITS.spaceId + 1)] }), "invalid");
-  const wide = (n) => "/" + "a".repeat(n - 2) + "😀";
-  assert.equal(status({ id: "a", folders: [wide(LIMITS.path)], main: wide(LIMITS.path) }), "ok");
-  assert.equal(status({ id: "a", folders: [wide(LIMITS.path + 1)] }), "invalid");
-  assert.equal(status({ id: "a", folders: ["/a"], main: wide(LIMITS.path + 1) }), "invalid");
+  assert.equal(schema.properties.schema.const, SCHEMA);
+  assert.deepEqual(schema.required, ["schema", "groups"]);
+  assert.equal(schema.$defs.group.properties.id.pattern, ID.source);
+  const path = new RegExp(schema.$defs.path.pattern);
+  for (const p of ["/a", "C:\\a", "c:/a", "\\\\srv\\share", "~/a", "a/b", "C:a", "//x", ""]) {
+    assert.equal(path.test(p), ABSOLUTE.test(p), p);
+  }
 });
 
-test("colors: #rrggbb and Herdr's theme names only", () => {
-  const schema = JSON.parse(readFileSync(new URL("../docs/groups.schema.json", import.meta.url), "utf8"));
-  assert.deepEqual(schema.$defs.group.properties.color.anyOf[1].enum, [...THEME_COLORS]);
+test("colors: #rrggbb and Herdr's theme names; anything else is the default dot", () => {
   for (const color of ["#a1B2c3", "ansi0", "ansi15", "accent", "solid_foreground"]) {
     assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, color);
   }
-  // An unknown name is the default color (docs/groups-file.md#versioning), prototype names too.
-  for (const color of ["constructor", "hasownproperty", "ansi16", "red", "teal"]) {
-    assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, null, color);
-  }
-  for (const color of ["toString", "valueOf", "__proto__", "Teal", "rgb(1,2,3)", "#abc", "#12345", "", 4]) {
-    assert.deepEqual(parseGroups(JSON.stringify({ schema: 1, groups: [{ id: "a", color, folders: ["/a"] }] })).problems,
-      ["groups[0].color: must be a theme color name or #rrggbb"], String(color));
+  for (const color of ["constructor", "toString", "__proto__", "ansi16", "Teal", "rgb(1,2,3)", "#abc", "", 4, null]) {
+    assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, null, String(color));
   }
 });

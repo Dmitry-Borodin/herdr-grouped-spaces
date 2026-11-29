@@ -278,7 +278,8 @@ export default class Spaces extends View {
         if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
-        } else { this.git[key] = null; this.gitKnown?.add(key); } // grouped-spaces: git's own "no" is an answer
+        } else this.git[key] = null;
+        this.gitKnown?.add(key); // grouped-spaces: a finished check is an answer, also a failed one
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
@@ -297,6 +298,7 @@ export default class Spaces extends View {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
       this.git[key] ??= null;
       this.unsure.add(key);
+      this.gitKnown?.add(key); // grouped-spaces: finished; a machine that is away holds its order anyway
     }
   }
 
@@ -325,10 +327,10 @@ export default class Spaces extends View {
   // grouped-spaces: project groups from each machine's groups file (see grouping.js and
   // docs/groups-file.md). Everything from here to the next shipped method is this mod's.
   initGroups(cx) {
-    this.groupFiles = {}; // machineKey -> { state, sig, readAt, wanted, ready, reading }
+    this.groupFiles = {}; // machineKey -> { state, error, revision, sig, readAt, wanted, ready, reading }
     this.groupOf = {}; // space -> { key, title, color, rank } at the last ordered()
-    // Places git really answered for (an answer, or git's own "not a repo"); a failure or a
-    // check in flight stores null in this.git but is not an answer.
+    // Places whose git check finished, also with a failure; a check in flight stores null in
+    // this.git but is not an answer.
     this.gitKnown = new Set();
     this.lastGit = {}; // space -> its git info at the last place that had a real answer
     this.groupRun = {}; // machineKey -> { inputs, batches, retries, rounds, landed, capped, unsaved, ... }
@@ -367,17 +369,21 @@ export default class Spaces extends View {
     const read = (f.read ?? 0) + 1;
     Object.assign(f, { reading: true, wanted: false, readAt: now, read });
     cx.spawn(async (cx) => {
-      let state = null;
+      let state = null, text = null, error = null;
       try {
         // A remote read starts in that machine's home, which does not expand "~".
-        const text = m ? await readTextFile(FILE, { on: m }) : await readTextFile(`${home().replace(/\/+$/, "")}/${FILE}`);
+        text = m ? await readTextFile(FILE, { on: m }) : await readTextFile(`${home().replace(/\/+$/, "")}/${FILE}`);
         state = parseGroups(text);
-        f.text = text;
-      } catch {
-        // Unreachable, or over the 1 MiB read limit: keep the last good state.
+      } catch (e) {
+        // Unreadable (over 1 MiB, not UTF-8, no access) or unreachable: keep the last good state.
+        error = String(e?.message ?? e);
       }
       if (f.read !== read) return; // given up on (READ_TIMEOUT); a newer read owns the state
-      if (state) f.state = state;
+      f.error = error;
+      if (state) {
+        if (text !== f.text) f.revision = (f.revision ?? 0) + 1;
+        Object.assign(f, { state, text });
+      }
       f.reading = false;
       cx.notify();
     });
@@ -428,10 +434,10 @@ export default class Spaces extends View {
         // An empty place (a space at its machine's home) is never asked about: nothing to wait for.
         const answered = (k) => !JSON.parse(k)[1] || this.gitKnown.has(k);
         const settled = places.every(answered);
-        // Inputs: the file, the spaces and folders, and what git said that grouping uses (repo,
-        // worktree or not); not the order, and not branch or ahead/behind, which change often.
+        // Inputs: the file (its revision), the spaces and folders, and what git said that grouping
+        // uses (repo, worktree or not); not the order, and not branch or ahead/behind.
         const inputs = JSON.stringify([
-          this.groupFiles[m].text ?? null,
+          this.groupFiles[m].revision ?? 0,
           mine.map((r) => [r.w.id, r.w.folder ?? ""]).sort(),
           places.map((k) => [k, this.gitKnown.has(k) ? [this.git[k]?.repo ?? null, Boolean(this.git[k]?.linked)] : "?"])
             .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
@@ -467,7 +473,7 @@ export default class Spaces extends View {
           Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
         };
         if (moves) run.agreed = null;
-        if (!settled) held.add(m);
+        if (!settled || !ready) held.add(m); // a machine that is away moves nothing
         else if (!moves) {
           Object.assign(run, { landed: true, capped: false, unsaved: false });
           // An order that held for a BACKOFF is an agreement: a later disagreement with the same
@@ -480,9 +486,8 @@ export default class Spaces extends View {
           if (!held.has(m)) Object.assign(run, { landed: false, wanted: wanted.join("\n") });
         } else if (run.capped) {
           // Held: the shipped batch has nothing to retry; this sends once the backoff is over.
-          if (ready) send("retries", MAX_RETRIES);
-          else held.add(m);
-        } else if (ready && (run.sentKey !== key || this.orderingDue(now))) send("retries", MAX_RETRIES);
+          send("retries", MAX_RETRIES);
+        } else if (run.sentKey !== key || this.orderingDue(now)) send("retries", MAX_RETRIES);
         if (!settled) waiting.add(m);
       }
       this.groupOf = groupOf;
@@ -564,34 +569,38 @@ export default class Spaces extends View {
       .when(folded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(members.length))));
   }
 
-  // One dim note beside the header's +: why no groups show. Missing files only matter when no
-  // machine has a usable one.
+  // One dim note beside the header's +: why groups do not show or not all of them. Missing files
+  // only matter when no machine has one.
   groupsNote(t) {
-    const files = Object.entries(this.groupFiles ?? {}).filter(([, f]) => f.state);
+    const files = Object.entries(this.groupFiles ?? {}).filter(([, f]) => f.state || f.error);
     if (!files.length) return null;
     const name = (m) => m || "This computer";
-    const bad = files.filter(([, f]) => f.state.status === "invalid" || f.state.status === "unsupported");
+    const list = (problems) => {
+      const shown = problems.slice(0, 12);
+      if (problems.length > shown.length) shown.push(`and ${problems.length - shown.length} more`);
+      return shown.join("\n");
+    };
     // A machine whose git has not answered for a space for a minute shows its groups but saves
     // no order (so the numbered shortcuts may not follow the sidebar there).
     const now = Date.now();
     const usable = (m) => this.groupFiles[m]?.state?.status === "ok";
     const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000 && usable(m));
     const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.unsaved && !run.waiting && usable(m));
-    const newer = files.filter(([, f]) => f.state.status === "ok" && f.state.notice); // grouped-spaces: a compatible newer schema
+    // Read errors only of a machine that is there: one that is away says so in its own header.
+    const unreadable = files.filter(([, f]) => f.error && f.ready);
+    const bad = files.filter(([, f]) => f.state?.status === "invalid");
+    const skipped = files.filter(([, f]) => f.state?.status === "ok" && f.state.problems?.length);
     let text;
-    if (bad.length || stuck.length || capped.length || newer.length) {
+    if (stuck.length || capped.length || unreadable.length || bad.length || skipped.length) {
       text = [
         ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
         ...capped.map(([m, run]) => `${name(m)}: order not saved: another screen disagrees or writes fail.${
           run.rounds >= MAX_ROUNDS && run.capped ? " Stopped trying until the file, the spaces or the connection change." : ""}`),
-        ...bad.map(([m, f]) => {
-        const shown = f.state.problems.slice(0, 12);
-        if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);
-        const what = f.state.status === "unsupported" ? "uses an unsupported schema" : "is not used";
-        return `${name(m)}: ~/${FILE} ${what}:\n${shown.join("\n")}`;
-      }),
-        ...newer.map(([m, f]) => `${name(m)}: ~/${FILE} is ${f.state.notice}.`)].join("\n\n");
-    } else if (files.every(([, f]) => f.state.status === "missing")) {
+        ...unreadable.map(([m, f]) => `${name(m)}: ~/${FILE} could not be read${f.state ? "; showing the last groups read" : ""}:\n${f.error}`),
+        ...bad.map(([m, f]) => `${name(m)}: ~/${FILE} is not used:\n${list(f.state.problems)}`),
+        ...skipped.map(([m, f]) => `${name(m)}: ~/${FILE}: some groups are not shown:\n${list(f.state.problems)}`),
+      ].join("\n\n");
+    } else if (files.some(([, f]) => f.state) && files.every(([, f]) => !f.state || f.state.status === "missing")) {
       text = `No groups file. Spaces are grouped by ~/${FILE} on their machine.`;
     } else return null;
     // Fills the gap so the mark sits just left of the +; a drawn "i", since fonts may lack "ⓘ".

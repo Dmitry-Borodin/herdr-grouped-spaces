@@ -35,8 +35,9 @@ scripts/herdr-remote-smoke.sh "$bin"              # the same window with a remot
 
 `herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
 `mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
-desktop. It checks that the mods and layouts load cleanly, opens spaces on throwaway Git checkouts
-and checks `main-grouped` without and with a groups file. Screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy
+desktop. It installs with `install.sh` (and checks that it refuses a foreign layout), checks that
+the mods and layouts load cleanly, opens spaces on throwaway Git checkouts and checks
+`main-grouped` without and with a groups file. Screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy
 that `preview.png` to the repository root when the sidebar's look changes.
 
 `herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) runs the same checks on a

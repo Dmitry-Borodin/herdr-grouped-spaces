@@ -20,7 +20,12 @@ export const openOverlay = (spec) => { env.runs.push(["openOverlay", spec]); };
 export const home = () => env.home;
 export const checking = () => false;
 export const hc = async (args) => { env.privileged.push(["hc", args]); return { code: 0, stdout: '{"machines":[]}', stderr: "" }; };
-export const exec = async (...args) => { env.privileged.push(["exec", args]); throw new Error("exec is not available in tests"); };
+// env.exec(program, args, options), when a test sets it, answers; otherwise exec rejects.
+export const exec = async (...args) => {
+  env.privileged.push(["exec", args]);
+  if (env.exec) return env.exec(...args);
+  throw new Error("exec is not available in tests");
+};
 export const watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
 // env.files: path or "machine:path" -> text; an Error rejects; NEVER never settles; absent -> null.
 export const NEVER = Symbol("never settles");

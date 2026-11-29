@@ -90,9 +90,10 @@ const SCENARIOS = {
 };
 const UNUSABLE = {
   missing: {},
-  invalid: { [LOCAL_FILE]: '{"schema":1,"groups":[{"id":"bad id"}]}', [`cloud:${FILE}`]: "{" },
-  unsupported: { [LOCAL_FILE]: '{"schema":2}', [`cloud:${FILE}`]: '{"schema":3}' },
-  unreachable: { [LOCAL_FILE]: new Error("too big"), [`cloud:${FILE}`]: new Error("machine away") },
+  invalid: { [LOCAL_FILE]: '{"schema":1,"groups":"acme"}', [`cloud:${FILE}`]: "{" },
+  "every group skipped": { [LOCAL_FILE]: '{"schema":1,"groups":[{"id":"bad id"}]}', [`cloud:${FILE}`]: '{"schema":1,"groups":[{"id":"a"}]}' },
+  "schema 2": { [LOCAL_FILE]: '{"schema":2}', [`cloud:${FILE}`]: '{"schema":3}' },
+  unreadable: { [LOCAL_FILE]: new Error("too big"), [`cloud:${FILE}`]: new Error("machine away") },
 };
 
 for (const [scenario, spaces] of Object.entries(SCENARIOS)) {
@@ -110,11 +111,13 @@ for (const [scenario, spaces] of Object.entries(SCENARIOS)) {
       assert.equal(ours.view.activeAt, base.view.activeAt);
       assert.deepEqual(env.privileged.filter((p) => p[0] === "exec"), []);
       const note = findById(mine.second, "groups-note");
-      if (kind === "unreachable") assert.equal(note, null);
-      else assert.ok(note, "a note explains why there are no groups");
+      assert.ok(note, "a note explains why there are no groups");
       if (kind === "missing") assert.match(noteText(note), /No groups file/);
-      if (kind === "invalid") assert.match(noteText(note), /This computer: .* is not used:\ngroups\[0\]\.id: must match/);
-      if (kind === "unsupported") assert.match(noteText(note), /schema 2 is not supported/);
+      if (kind === "invalid") assert.match(noteText(note), /This computer: .* is not used:\ngroups: must be an array/);
+      if (kind === "every group skipped") assert.match(noteText(note), /This computer: .*: some groups are not shown:\ngroups\[0\]: skipped, its id does not match/);
+      if (kind === "schema 2") assert.match(noteText(note), /schema 2 is not supported/);
+      // A read error of a machine that is there; cloud is not in machines(), so not ready.
+      if (kind === "unreadable") assert.equal(noteText(note), `This computer: ~/${FILE} could not be read:\ntoo big`);
     });
   }
 }
@@ -160,16 +163,35 @@ test("groups: headers in file order, members indented, empty groups hidden, orde
   assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), []);
 });
 
-test("groups: a newer compatible schema groups the same and notes what was read", async () => {
-  const newer = JSON.parse(GROUPS);
-  Object.assign(newer, { schema: 2, compatible: 1, later: {} });
-  newer.groups[0].icon = "rocket";
-  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: JSON.stringify(newer) } });
+test("groups: a skipped group leaves the others grouped, and the note lists it", async () => {
+  const file = JSON.parse(GROUPS);
+  file.later = {};
+  file.groups.splice(1, 0, { id: "x".repeat(65), folders: ["/home/dev/notes"] }, { id: "acme", folders: ["/home/dev"] });
+  file.groups[0].icon = "rocket";
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: JSON.stringify(file) } });
   const { second } = settleRender(view);
   assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
   assert.equal(list(second).filter((el) => idOf(el).startsWith("group-")).length, 2);
-  assert.equal(noteText(second),
-    `This computer: ~/${FILE} is written for schema 2; showing what schema 1 understands.`);
+  assert.equal(noteText(second), `This computer: ~/${FILE}: some groups are not shown:\n`
+    + "groups[1]: skipped, its id does not match [A-Za-z0-9._-]{1,64}\n"
+    + 'groups[2]: skipped, id "acme" is already used by groups[0]');
+});
+
+test("an unreadable file: no groups and Herdr's error at first; later the last good groups stay", async () => {
+  const { view, cx, settle } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: new Error("stream did not contain valid UTF-8") } });
+  const first = settleRender(view).second;
+  assert.equal(findById(first, 'group-[null,"acme"]'), null);
+  assert.equal(noteText(first), `This computer: ~/${FILE} could not be read:\nstream did not contain valid UTF-8`);
+  env.files[LOCAL_FILE] = GROUPS;
+  view.checkGroups(view.groupFiles[""].readAt + 60000, env.spaces, cx);
+  await settle();
+  assert.equal(noteText(settleRender(view).second), null);
+  env.files[LOCAL_FILE] = new Error("file is larger than 1 MiB");
+  view.checkGroups(view.groupFiles[""].readAt + 60000, env.spaces, cx);
+  await settle();
+  const later = view.render();
+  assert.ok(findById(later, 'group-[null,"acme"]'), "the last good groups stay");
+  assert.equal(noteText(later), `This computer: ~/${FILE} could not be read; showing the last groups read:\nfile is larger than 1 MiB`);
 });
 
 test("groups: folding hides members, shows a count and attention, and is kept per client", async () => {
@@ -327,16 +349,29 @@ test("start: nothing moves before git has answered; the worktree then joins its 
   assert.deepEqual(order(), ["acme", "fx", "web"]);
 });
 
-test("not an answer: a failed check (null + unsure) or one in flight sends no moves", async () => {
-  for (const pending of ["unsure", "in flight"]) {
-    const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
-    learn([STARTUP[0], STARTUP[2]]);
-    // What the shipped check leaves for the worktree's place: null, and unsure or not (in flight).
-    view.git[keyOf(STARTUP[1])] = null;
-    if (pending === "unsure") view.unsure.add(keyOf(STARTUP[1]));
-    for (let i = 0; i < 3; i++) { view.render(); flush(); }
-    assert.equal(moveCount(), 0, pending);
-    assert.deepEqual(order(), ["acme", "fx", "web"], pending);
+test("not an answer: a check in flight sends no moves", async () => {
+  const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  learn([STARTUP[0], STARTUP[2]]);
+  // What the shipped check leaves for the worktree's place while it runs: null.
+  view.git[keyOf(STARTUP[1])] = null;
+  for (let i = 0; i < 3; i++) { view.render(); flush(); }
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(order(), ["acme", "fx", "web"]);
+});
+
+test("a finished check that failed is an answer: the machine saves its order and allows drags", async () => {
+  const spaces = [{ id: "b", folder: "/b" }, { id: "a", folder: "/a" }];
+  const file = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
+  for (const failure of ["dubious ownership", "exec rejects"]) {
+    const { view, cx, learn } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: file }, git: false });
+    learn([spaces[1]]);
+    env.exec = failure === "exec rejects" ? undefined
+      : async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/b'" });
+    await view.check(keyOf(spaces[0]), cx);
+    view.render();
+    flush();
+    assert.deepEqual(order(), ["a", "b"], failure);
+    assert.equal(view.groupHeld.size, 0, failure);
   }
 });
 
@@ -485,12 +520,13 @@ const SEVEN = "abcdefg".split("").map((id) => ({ id, folder: `/p/${id}` }));
 const SEVEN_FILE = JSON.stringify({ schema: 1, groups: "gfedcba".split("").map((id) => ({ id, folders: [`/p/${id}`] })) });
 const sevenOrder = "gfedcba".split("");
 
-test("an outage: writes lost for 10 s while the machine is away, then the order is saved", () => withClock(async () => {
+test("an outage: nothing is sent for 10 s while the machine is away, then the order is saved", () => withClock(async () => {
   const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
   env.machines = [{ name: null, layout: "unavailable" }];
   for (let t = 0; t < 10000; t += 250) {
     env.runs.length = 0;
-    view.render(); // the core is away: every write is lost
+    view.render(); // the core is away: a machine that is not ready holds its order
+    assert.equal(moveCount(), 0);
     clock.now += 250;
   }
   env.machines = [{ name: null, layout: "ready" }];

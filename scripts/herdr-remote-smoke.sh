@@ -296,7 +296,7 @@ printf 'Remote ids: %s\n' "$ids"
 # bait holds this computer's tool checkout: if the remote file reached this computer's spaces,
 # they would turn into "tool tool-fix scratch".
 jq -n --argjson ids "$ids" --arg home "$RHOME" --arg m "$MACHINE/" --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
-  schema: 1, generator: "herdr-remote-smoke",
+  schema: 1,
   groups: [
     {id: "acme", title: "Acme", color: $acme, main: "\($home)/work/acme/src", folders: ["\($home)/work/acme"]},
     {id: "website", title: "Website", color: $website,
@@ -316,24 +316,9 @@ wait_order '' "$local_shipped" 'remote file only' "$local_shipped"
 shot grouped
 endgroup
 
-group '2b. Remote file written for a newer schema compatible with 1'
-# Readable by schema 1: the same groups show, unknown fields are ignored, and the note says so.
-jq '.schema = 2 | .compatible = 1 | .later = {} | .groups[0].icon = "rocket"' "$out/groups.json" >"$out/groups-v2.json"
-remote <<EOF
-cat >.config/herdr-grouped-spaces/groups.json.tmp <<'JSON'
-$(cat "$out/groups-v2.json")
-JSON
-mv .config/herdr-grouped-spaces/groups.json.tmp .config/herdr-grouped-spaces/groups.json
-EOF
-show newer
-wait_order "$MACHINE" "$remote_grouped" 'compatible newer file' "$remote_grouped"
-wait_order '' "$local_shipped" 'remote file only' "$local_shipped"
-shot newer
-endgroup
-
 group '3. Remote groups file made invalid'
 remote <<'EOF'
-printf '{"schema": 1, "groups": [{"id": "acme"}]}\n' >.config/herdr-grouped-spaces/groups.json.tmp
+printf '{"schema": 1, "groups": {"id": "acme"}}\n' >.config/herdr-grouped-spaces/groups.json.tmp
 mv .config/herdr-grouped-spaces/groups.json.tmp .config/herdr-grouped-spaces/groups.json
 EOF
 show invalid
@@ -345,19 +330,16 @@ shot invalid
 endgroup
 
 group 'Group headers and the note'
-for label in flat grouped newer invalid; do printf 'Group dot pixels (%s): %s\n' "$label" "$(header_pixels "$label")"; done
-for label in grouped newer; do
-  jq -e 'all(.[]; . >= 20)' <<<"$(header_pixels "$label")" >/dev/null ||
-    fail "$label: remote group headers are not drawn (dot pixels: $(header_pixels "$label"))" mods/grouped-spaces/main.js
-done
+for label in flat grouped invalid; do printf 'Group dot pixels (%s): %s\n' "$label" "$(header_pixels "$label")"; done
+jq -e 'all(.[]; . >= 20)' <<<"$(header_pixels grouped)" >/dev/null ||
+  fail "grouped: remote group headers are not drawn (dot pixels: $(header_pixels grouped))" mods/grouped-spaces/main.js
 for label in flat invalid; do
   jq -e 'all(.[]; . == 0)' <<<"$(header_pixels "$label")" >/dev/null ||
     fail "$label: group colors are drawn without a usable file: $(header_pixels "$label")" mods/grouped-spaces/main.js
 done
-# Without a usable file anywhere (1), with a compatible newer one (2b) and with an invalid one (3)
-# the note shows; with the remote file usable (2) a missing local file is not worth one. A drawn
-# "i" in a circle is about 70 pixels.
-for label in flat grouped newer invalid; do
+# Without a usable file anywhere (1) and with an invalid one (3) the note shows; with the remote
+# file usable (2) a missing local file is not worth one. A drawn "i" in a circle is about 70 pixels.
+for label in flat grouped invalid; do
   n="$(note_pixels "$label")"
   printf 'Note pixels (%s): %s\n' "$label" "$n"
   if [ "$label" = grouped ]; then
