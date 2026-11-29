@@ -35,19 +35,13 @@ scripts/herdr-remote-smoke.sh "$bin"              # the same window with a remot
 
 `herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
 `mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
-desktop. It checks that the mods and layouts load without errors, opens spaces on throwaway Git
-checkouts, shows `main-grouped` without and with a groups file, and checks the grouped order (on
-Windows with a file that lists space ids, since its folders are POSIX paths). Its screenshots, logs
-and a `preview.png` candidate land in `.build/herdr-smoke/`; copy that `preview.png` to the
-repository root when the sidebar's look changes.
+desktop. It checks that the mods and layouts load cleanly, opens spaces on throwaway Git checkouts
+and checks `main-grouped` without and with a groups file. Screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy
+that `preview.png` to the repository root when the sidebar's look changes.
 
-`herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) checks the remote machine
-path: a throwaway container runs sshd (key-only, a non-root user) and the same verified
-`herdr-core`; the window adds it with `hc machine add user@127.0.0.1:<port>`, opens spaces on Git
-checkouts there and reads the groups file from the remote user's home. It checks the flat order
-without a file, the grouped order and group headers with one, the fallback and the `i` note with
-an invalid one, and that this computer stays flat; output lands in `.build/herdr-remote/`. ssh runs
-through a wrapper with the sandbox's own key, config and known_hosts.
+`herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) runs the same checks on a
+throwaway container added as a remote machine over ssh, including the fallback with an invalid
+file; output lands in `.build/herdr-remote/`.
 
 The Herdr scripts use a throwaway home, so they never touch your own Herdr setup or keys.
 

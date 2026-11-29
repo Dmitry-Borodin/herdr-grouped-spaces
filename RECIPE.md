@@ -48,14 +48,14 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   failed read keeps the last good groups.
 - A missing, invalid or unsupported file changes nothing but the `i` note.
 - The order is saved (`space.move`) only for a machine whose file is usable and whose spaces all
-  have a real git answer for their current folder; until then the groups are drawn from the last
-  answers and nothing is saved, so a `cd` or a new space changes nothing on screen. A space at its
-  machine's home (no folder) needs no answer. At most three order batches per machine, plus five
-  retries of a batch that did not land (counted only while the machine is connected), then one
-  send a minute for five minutes, then none, until its file, spaces, folders or git's repo
-  answers change (branch and ahead/behind do not count), the machine reconnects or the order holds
-  for a minute, so two screens that disagree stop fighting and an outage heals; from the first held send until the order lands,
-  the `i` note says "order not saved", also while a send a minute goes out. A space whose git never answers is reported by the `i` note.
+  have a real git answer for their current folder (a space at its machine's home needs none);
+  until then the groups are drawn from the last answers and nothing is saved. A space whose git
+  never answers is reported by the `i` note.
+- Sends are bounded so two disagreeing screens stop fighting and an outage heals: per machine at
+  most three order batches plus five retries of one that did not land (counted only while
+  connected), then one a minute for five minutes, then none until its file, spaces, folders or
+  repo answers change (not branch or ahead/behind), it reconnects or the order holds for a minute.
+  From the first held send until the order lands, the `i` note says "order not saved".
 
 ## Built from
 
@@ -98,9 +98,7 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - Herdr's `spaces` changes in most releases. Rebuild on a new release with
   `scripts/rebase-herdr.sh <version>` (3-way merge against the pristine bases), never by editing
   the old copy by hand.
-- Limits: 256 KiB file, 200 groups, 64 folders and 500 ids per group. Groups without spaces are
-  hidden. On Windows (checked weekly) the groups file's POSIX `folders` and `main` cannot match
-  `C:\` folders, so a file there groups by space ids only.
+- Limits, hidden empty groups and Windows (ids only) follow [docs/groups-file.md](docs/groups-file.md).
 
 ## Done when
 
