@@ -49,13 +49,21 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: lts/*
+      # Zig must match what the upstream Ghostty build expects, so take it from upstream's CI.
+      - name: Read upstream's Zig version
+        id: zig
+        run: |
+          version="$(awk '$1 == "ZIG_VERSION:" { print $2; exit }' .build/herdr-app-src/.github/workflows/ci.yml)"
+          [ -n "$version" ] || { echo 'no ZIG_VERSION in upstream ci.yml' >&2; exit 1; }
+          printf 'version=%s\n' "$version" >>"$GITHUB_OUTPUT"
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.16.0
+          version: ${{ steps.zig.outputs.version }}
       - name: Install Rust and Linux build/display dependencies
         timeout-minutes: 10
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
+          rustup toolchain install stable --profile minimal
+          rustc +stable --version
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             pkg-config clang libclang-dev libxcb1-dev libxkbcommon-dev \
@@ -65,8 +73,8 @@ jobs:
         id: compile
         run: |
           echo "started=$(date +%s)" >>"$GITHUB_OUTPUT"
-          (cd .build/herdr-app-src && cargo +1.95.0 build --locked -p herdr-app --bin herdr-app)
-          (cd .build/herdr-core-src && cargo +1.95.0 build --locked -p herdr-core --bin herdr-core)
+          (cd .build/herdr-app-src && cargo +stable build --locked -p herdr-app --bin herdr-app)
+          (cd .build/herdr-core-src && cargo +stable build --locked -p herdr-core --bin herdr-core)
           mkdir -p "$HERDR_BIN"
           cp .build/herdr-app-src/target/debug/herdr-app "$HERDR_BIN/"
           cp .build/herdr-core-src/target/debug/herdr-core "$HERDR_BIN/"

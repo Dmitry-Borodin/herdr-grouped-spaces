@@ -68,8 +68,8 @@ before the write token is created and could tamper with later steps.
 App setup is [deferred by the maintainer](docs/tasks/herdr-update-bot.md).
 
 `.github/workflows/herdr-upstream.yml` is manual only. It builds the public app and core sources
-with Rust 1.95.0 and Zig 0.16.0 on Ubuntu 24.04, then runs the existing mod check and window smoke
-test. The app `ref` and separate `core-ref` default to `master`. Build duration and source commits
+with the latest stable Rust and the Zig version from upstream's CI on Ubuntu 24.04, then runs the
+existing mod check and window smoke test. The app `ref` and separate `core-ref` default to `master`. Build duration and source commits
 appear in the job summary; screenshots and logs are artifacts.
 `.herdr-version` pins each component's linux-x86_64 archive in its third column and the other
 targets' archives as `<target>=<sha256>` columns. To move to a newer release, replace the pins with
