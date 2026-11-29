@@ -147,10 +147,24 @@ hand-edited file. The mod only reads it, so the writer owns its content.
   as invalid and a newer schema as unsupported.
 - Keep group ids and order stable: ids remember which groups are folded, and the sidebar uses file
   order.
+- With several writers on one machine, each marks its own groups with an `x-<tool>` field and
+  keeps everyone else's ([several writers](docs/groups-file.md#several-writers)).
+
+### Ask your agent
+
+In a terminal on the machine that owns the spaces (this computer, a server or a container), ask
+your coding agent, saying how to group:
+
+```
+Read https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
+the groups file on this machine: one group per project folder under /srv/work.
+```
+
+The mod itself is installed only on the desktop; the machine with the spaces needs just the file.
 
 Example producer: [Subyard](https://github.com/subyard/subyard), an environment manager for
-coding-agent "yards", is planned to write this file automatically for the projects it manages.
-Subyard is not required to use the mod.
+coding-agent "yards", writes this file automatically for the projects it manages. Subyard is not
+required to use the mod.
 
 ## Fallback and troubleshooting
 

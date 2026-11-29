@@ -22,8 +22,9 @@ The mod reads the file:
 - when the machine's connection becomes ready again;
 - every 60 seconds while the Herdr window is in front.
 
-A read that fails (the machine is unreachable, the file is over Herdr's 1 MiB read limit) keeps the
-groups from the last good read.
+A file over the mod's 256 KiB limit is invalid (see [Errors](#errors)). A read that fails (the
+machine is unreachable, or the file is over Herdr's own 1 MiB read limit) keeps the groups from the
+last good read.
 
 ## Example
 
@@ -80,8 +81,8 @@ producers' own data.
 For each space, the first rule that matches wins:
 
 1. **Space id:** a group lists the space's id in `spaces`.
-2. **Folder:** the space's folder (where its terminals start) is one of a group's `folders` or
-   inside one. Paths match by whole segments: `/srv/acme` holds `/srv/acme/src` but not
+2. **Folder:** the space's folder (the one Herdr made it in; a later `cd` in its terminals does not
+   change it) is one of a group's `folders` or inside one. Paths match by whole segments: `/srv/acme` holds `/srv/acme/src` but not
    `/srv/acme-old`. The longest matching folder wins; on a tie, the earlier group. A space with
    an empty folder (it starts in its machine's home) never matches a folder rule; list its id.
 3. **Worktree repo:** for a linked Git worktree that rule 2 did not place, the same folder rule on
@@ -179,3 +180,47 @@ For writers:
 - Keep group ids and order stable: ids remember folds, and the order is what people see.
 - Prefer `folders` for projects and `spaces` for exceptions: ids change when a space is closed and
   opened again.
+
+## Several writers
+
+One file may have several writers on the same machine: for example an environment manager, your
+own script and a coding agent. Each writer then keeps the others' groups:
+
+- **Mark your groups.** Put a field named after your tool, `x-<tool>`, in every group you write,
+  for example `"x-my-tool": {}`; its value is your own data. A group without any such mark was
+  written by hand.
+- **Change only your groups.** Update or remove only the groups that carry your mark. Keep every
+  other group as it is: its fields, including unknown ones, and its place in the file. Add new
+  groups after the existing ones.
+- **Never take over a group.** If an id you want is used by a group without your mark, choose
+  another id for yours, for example with a suffix; do not adopt a group because its id, title or
+  folders match.
+- **Keep the rest of the file.** Keep top-level keys you do not use. `generator` names the last
+  writer only; a file is never off limits because it names another tool.
+- **Stay within the limits by shrinking your own groups.** If the merged file would go over a
+  [limit](#errors), leave out your own groups (or their `spaces` lists), never other groups.
+- **Read, change, write atomically.** Read the file, apply your change, and just before the rename
+  check that the file is still what you read; if it changed, start again from the new file.
+
+A file without marks is all hand-written groups: a writer that finds one keeps every group in it
+and adds its own.
+
+## With a coding agent
+
+An agent can write the file directly or write a script that does. Give it this page and say how
+to group, for example:
+
+```
+Read https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
+the groups file on this machine: one group per project folder under /srv/work.
+```
+
+The agent should:
+
+1. list the projects and the folders that belong to each;
+2. read the current file, if there is one, and keep the groups it does not own
+   ([Several writers](#several-writers));
+3. write one group per project with a stable `id`, a `title`, `folders` and, when it knows the
+   main checkout, `main`, each marked with its own `x-<tool>` field;
+4. check the result against [groups.schema.json](groups.schema.json) and the limits, then write it
+   atomically.
