@@ -62,7 +62,7 @@ In a terminal inside Herdr, ask your coding agent:
 Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmitry-Borodin/herdr-grouped-spaces
 ```
 
-(`herdr.dev/layouts/Dmitry-Borodin/herdr-grouped-spaces` once the gallery lists it.) Herdr's guide has
+(The gallery link `herdr.dev/layouts/Dmitry-Borodin/herdr-grouped-spaces` works too.) Herdr's guide has
 the agent read the files, report what the mod accesses, copy them without overwriting existing
 names, run `herdr-app check` and switch to the layout.
 
