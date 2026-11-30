@@ -344,8 +344,9 @@ export default class Spaces extends View {
     // Answers for places the shipped due() forgot are gone with them.
     for (const k of this.gitKnown) if (!(k in this.git)) this.gitKnown.delete(k);
     const sigs = signature(sp);
+    this.rewind(now);
     // A paced order is sent again once the budget allows, also without a change.
-    if (this.held?.why === "pace" && this.sent.some((t) => !this.counts(t, now))) cx.notify();
+    if (this.held?.why === "pace" && this.sent.some((t) => now - t >= WINDOW)) cx.notify();
     const ready = {};
     for (const m of machines()) ready[machineKey(m.name)] = m.layout === "ready";
     for (const m of Object.keys(this.groupFiles)) if (m && !(m in sigs)) delete this.groupFiles[m];
@@ -401,6 +402,7 @@ export default class Spaces extends View {
   // ordered(). Machines without a usable file are the shipped sidebar.
   arranged(out) {
     this.groupOf = {};
+    this.groupRevisions = this.revisions();
     for (const id of Object.keys(this.lastGit ?? {})) if (!out.some((r) => r.w.id === id)) delete this.lastGit[id];
     const states = {};
     for (const [m, f] of Object.entries(this.groupFiles ?? {})) states[m] = f.state;
@@ -543,23 +545,35 @@ export default class Spaces extends View {
       const count = places.filter((k) => JSON.parse(k)[1] && !this.gitKnown.has(k)).length;
       if (count) return { why: "git", machine: m, count };
     }
-    this.sent = this.sent.filter((t) => this.counts(t, now));
-    if (this.ordering?.at > now) this.ordering.at = now; // the retry delay too
+    this.sent = this.sent.filter((t) => now - t < WINDOW);
     return this.sent.length >= SENDS ? { why: "pace" } : null;
   }
 
-  // Whether a send at t still counts against the budget. Herdr's mods have no monotonic clock: a
-  // wall clock set back drops the sends "after" now, one set forward only shortens the window.
-  counts(t, now) {
-    return t <= now && now - t < WINDOW;
+  // Herdr's mods have no monotonic clock. A wall clock set back (below the last reading) moves the
+  // sends, the hold's start and the retry's start back with it, so the budget and delays keep
+  // their length; one set forward only shortens them. Returns the shift.
+  rewind(now) {
+    const shift = (this.lastNow ?? now) - now;
+    this.lastNow = now;
+    if (!(shift > 0)) return 0;
+    this.sent = this.sent.map((t) => t - shift);
+    if (this.heldSince !== null) this.heldSince -= shift;
+    if (this.ordering) this.ordering.at -= shift;
+    return shift;
+  }
+
+  // The groups files' revisions: a drop is checked against the groups that were last drawn.
+  revisions() {
+    return JSON.stringify(Object.entries(this.groupFiles ?? {}).map(([m, f]) => [m, f.revision ?? 0]));
   }
 
   // grouped-spaces: a drop target only within the dragged space's machine, group and rank (main,
   // repos, worktrees), the order grouping keeps, so a drop is never undone; and not while that
-  // machine is away. Checked again at the drop: a reread file may have moved either row.
+  // machine is away. Checked again at the drop, and not once a file read since the last render
+  // may have moved either row.
   canDrop(from, w) {
     const source = spaces().find((s) => s.id === from);
-    return Boolean(source) && (source.machine ?? null) === (w.machine ?? null)
+    return Boolean(source) && this.groupRevisions === this.revisions() && (source.machine ?? null) === (w.machine ?? null)
       && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
       && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
       && isReady(w.machine);
@@ -595,6 +609,7 @@ export default class Spaces extends View {
     const target = out.map(r => r.w.id);
     const key = JSON.stringify([order, target, machines()]);
     const now = Date.now(); // grouped-spaces:
+    this.rewind(now);
     if (order.every((id, i) => id === target[i])) {
       this.ordering = null;
       this.held = null; // grouped-spaces:

@@ -420,18 +420,24 @@ function shippedBatch(saved, target) {
   }
   return batch;
 }
-const live = (sent, now) => sent.filter((t) => t <= now && now - t < 60000);
+const live = (sent, now) => sent.filter((t) => now - t < 60000);
 
 // One render, checking the order-saving invariants on whatever batch it sends: only while every
 // machine with a row is ready (I1) and git has answered for every row's current place on a
 // machine with a usable file (I2); the batch is exactly the shipped one from the saved order to
 // the whole target, which is what is drawn (I3); at most 6 in any 60 s (I4); charged exactly
-// when sent, and no charge that still counts is forgotten (I6). env.runs then holds this
-// render's runs only.
+// when sent, and no charge that still counts is forgotten (I6). A clock set back shifts the
+// charges and this history alike (rewind). env.runs then holds this render's runs only.
 const batchTimes = new WeakMap();
 function draw(view) {
   if (!batchTimes.has(view)) {
     batchTimes.set(view, []);
+    view.rewind = function (now) {
+      const shift = Grouped.prototype.rewind.call(this, now);
+      batchTimes.set(this, batchTimes.get(this).map((t) => t - shift));
+      this.shifted = (this.shifted ?? 0) + shift;
+      return shift;
+    };
     view.arranged = function (out) {
       const rows = Grouped.prototype.arranged.call(this, out);
       this.targetIds = rows.map((r) => r.w.id);
@@ -445,16 +451,18 @@ function draw(view) {
   }
   const start = Date.now();
   const saved = order();
+  view.shifted = 0;
   const sentBefore = [...view.sent];
   env.runs.length = 0;
   const tree = view.render();
   const end = Date.now(); // the render's own clock reading lies between (tests without withClock)
   const batch = moves().map((r) => r[1]);
   const kept = batch.length ? view.sent.slice(0, -1) : view.sent;
-  assert.deepEqual(kept, sentBefore.slice(sentBefore.length - kept.length), "I6: the budget only forgets sends");
-  assert.deepEqual(live(kept, end), live(sentBefore, end), "I6: sends that still count are kept");
+  const expected = live(sentBefore.map((t) => t - view.shifted), end);
+  assert.deepEqual(live(kept, end), expected, "I6: sends that still count are kept, shifted with the clock");
+  assert.ok(kept.every((t) => sentBefore.map((u) => u - view.shifted).includes(t)), "I6: no charge without a batch");
   assert.deepEqual([...view.targetIds].sort(), [...saved].sort(), "the target holds exactly the spaces");
-  assert.deepEqual(view.targetIds.filter((id) => view.drawnIds.includes(id)), view.drawnIds, "the target is what is drawn");
+  assert.deepEqual(view.targetIds.filter((id) => view.shown.has(id)), view.drawnIds, "the shown part of the target is drawn");
   if (batch.length) {
     const now = view.sent.at(-1);
     assert.ok(now >= start && now <= end && view.sent.length === kept.length + 1, "I6: a sent batch is charged");
@@ -468,7 +476,7 @@ function draw(view) {
     assert.deepEqual(batch, shippedBatch(saved, view.targetIds), "I3: the shipped batch to the whole drawn order");
     const times = batchTimes.get(view);
     times.push(now);
-    assert.ok(times.filter((t) => t <= now && now - t < 60000).length <= 6, "I4: at most 6 batches a minute");
+    assert.ok(times.filter((t) => now - t < 60000).length <= 6, "I4: at most 6 batches a minute");
   }
   return { tree, batch };
 }
@@ -582,42 +590,64 @@ test("matrix 4: writes that never land cost at most 6 batches a minute; after an
   for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, []);
 }));
 
-test("a paced order asks for a render once its oldest send stops counting; a clock set back frees the budget", () => withClock(async () => {
-  const spaces = [at(null, "b"), at(null, "a")];
-  for (const jump of ["expiry", "clock set back"]) {
-    const { view, cx } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
-    while (view.sent.length < 6) { draw(view); clock.now += 1000; } // the core loses every write
-    for (let i = 0; i < 5; i++) { assert.deepEqual(draw(view).batch, []); clock.now += 1000; }
-    assert.equal(view.held?.why, "pace");
-    if (jump === "expiry") {
-      clock.now = view.sent[0] + 59999;
-      const before = cx.notified;
-      view.checkGroups(clock.now, env.spaces, cx);
-      assert.equal(cx.notified, before, "not yet");
-      clock.now += 1;
-      view.checkGroups(clock.now, env.spaces, cx);
-      assert.equal(cx.notified, before + 1, "a render at expiry");
-    } else {
-      clock.now -= 3600000;
-      const before = cx.notified;
-      view.checkGroups(clock.now, env.spaces, cx);
-      assert.equal(cx.notified, before + 1);
-    }
-    assert.ok(draw(view).batch.length, jump);
-    flush();
-    assert.deepEqual(order(), ["a", "b"], jump);
+// Six lost batches a second apart, each charged; then the budget holds the seventh.
+function exhaust(view) {
+  for (let i = 0; i < 6; i++) {
+    const { batch } = draw(view); // the core loses every write
+    assert.ok(batch.length, `attempt ${i + 1} is sent`);
+    assert.equal(view.sent.length, i + 1, `attempt ${i + 1} is charged`);
+    clock.now += 1000;
   }
-}));
+  assert.deepEqual(draw(view).batch, []);
+  assert.equal(view.held?.why, "pace");
+}
 
-test("a lost batch is retried after 1 s also when the clock was set back", () => withClock(async () => {
-  const { view } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
-  assert.ok(draw(view).batch.length); // lost
-  clock.now -= 3600000;
-  draw(view);
-  clock.now += 1100;
-  assert.ok(draw(view).batch.length, "retried");
+test("a paced order asks for a render once its oldest send stops counting", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  exhaust(view);
+  clock.now = view.sent[0] + 59999;
+  const before = cx.notified;
+  view.checkGroups(clock.now, env.spaces, cx);
+  assert.equal(cx.notified, before, "not yet");
+  clock.now += 1;
+  view.checkGroups(clock.now, env.spaces, cx);
+  assert.equal(cx.notified, before + 1, "a render at expiry");
+  assert.ok(draw(view).batch.length);
   flush();
   assert.deepEqual(order(), ["a", "b"]);
+}));
+
+test("a clock set back keeps the budget: still at most 6 batches a minute, and sent again within a minute", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  exhaust(view);
+  clock.now -= 3600000;
+  view.checkGroups(clock.now, env.spaces, cx); // the 250 ms timer
+  let sentAt = null;
+  for (let t = 0; t <= 60000 && sentAt === null; t += 1000) {
+    if (draw(view).batch.length) sentAt = t; // draw() checks the budget, shifted with the clock
+    clock.now += 1000;
+  }
+  assert.ok(sentAt !== null && sentAt >= 50000, `sent again after ${sentAt} ms`);
+}));
+
+test("after a clock set back, a lost batch's retry and a held order's note need no other render", () => withClock(async () => {
+  {
+    const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+    assert.ok(draw(view).batch.length); // lost
+    clock.now -= 3600000;
+    const before = cx.notified;
+    for (let i = 0; i < 5; i++) { clock.now += 250; view.checkNew(cx); } // the 250 ms timer only
+    assert.ok(cx.notified > before, "the retry asks for a render");
+    assert.ok(draw(view).batch.length, "retried");
+  }
+  {
+    const { view, cx } = await mount(Grouped, [at(null, "b"), at("cloud", "r"), at(null, "a")], { files: AWAY_FILES, machines: AWAY });
+    for (let t = 0; t <= 61000; t += 1000) { draw(view); clock.now += 1000; }
+    assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/);
+    clock.now -= 3600000;
+    view.checkGroups(clock.now, env.spaces, cx);
+    assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/, "the note stays");
+  }
 }));
 
 test("matrix 5: a reverted order is sent again after 1 s; away and back again and again stays within the budget", () => withClock(async () => {
@@ -685,15 +715,21 @@ test("matrix 7: drags: none on a machine that is away; a local drop while anothe
     // The file is read again during the drag and puts a and b in different groups.
     const spaces = [{ id: "b", folder: "/g/b" }, { id: "a", folder: "/g/a" }];
     const { view, cx, settle } = await mount(Grouped, spaces, { files: { ...one } });
-    drop(view, cx, "a", "b");
-    assert.equal(view.over, "b");
-    env.files[LOCAL_FILE] = JSON.stringify({ schema: 1, groups: [{ id: "ga", folders: ["/g/a"] }, { id: "gb", folders: ["/g/b"] }] });
-    view.readGroups("", Date.now(), cx);
-    await settle();
-    const target = findById(view.render(), "space-b");
-    env.runs.length = 0;
-    handlers(target).on_mouse_up({}, cx);
-    assert.equal(moveCount(), 0, "the drop is checked again at release");
+    const separate = JSON.stringify({ schema: 1, groups: [{ id: "ga", folders: ["/g/a"] }, { id: "gb", folders: ["/g/b"] }] });
+    for (const repaint of [false, true]) {
+      env.files[LOCAL_FILE] = one[LOCAL_FILE];
+      view.readGroups("", Date.now(), cx);
+      await settle();
+      let target = drop(view, cx, "a", "b");
+      assert.equal(view.over, "b");
+      env.files[LOCAL_FILE] = separate;
+      view.readGroups("", Date.now(), cx);
+      await settle();
+      if (repaint) target = findById(view.render(), "space-b");
+      env.runs.length = 0;
+      handlers(target).on_mouse_up({}, cx);
+      assert.equal(moveCount(), 0, `the drop is checked again at release (${repaint ? "after" : "before"} the repaint)`);
+    }
   }
   {
     const spaces = [{ id: "b", folder: "/g/b" }, { id: "c", folder: "/g/c" }, { id: "a", folder: "/g/a" }];
