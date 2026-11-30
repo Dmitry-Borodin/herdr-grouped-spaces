@@ -48,8 +48,29 @@ The Herdr scripts use a throwaway home, so they never touch your own Herdr setup
 ## Herdr versions
 
 Mods are tested against the release pinned in `.herdr-version`; CI runs that version on every pull
-request. Weekly jobs also run the latest release on Linux and the pinned release on macOS and
-Windows (`.github/workflows/cross-os.yml`, also runnable by hand), and open an issue when they break.
+request. The latest release runs daily on Linux; the pinned release also runs weekly on macOS and
+Windows and on pull requests touching grouping or installation (`.github/workflows/cross-os.yml`,
+an optional check, also runnable by hand). Scheduled failures open or comment on an issue; a
+successful scheduled run closes it.
+
+After a green daily run, new app or core versions produce a draft `Move to Herdr <app version>` PR
+on the reserved `bot/herdr-update` branch. App changes use `scripts/rebase-herdr.sh`; both pins use
+`scripts/herdr-install.sh pin`, including core-only changes. Configure repository secrets
+`HERDR_BOT_CLIENT_ID` and `HERDR_BOT_PRIVATE_KEY` for a GitHub App installed on this repository with
+Contents and Pull requests write permissions. Its token lets PR CI start. Without these secrets,
+CI reports the available release in an issue; rebase conflicts and update failures also open or
+update an issue. Successful automation closes that issue. An existing branch with matching pins
+and its PR are left untouched, and a missing PR is opened from that branch; a newer release
+replaces the branch and resets the PR title and version line. Closing an unmerged bot PR declines
+that app/core pair.
+Preparation and publication share a job: we accept that downloaded upstream JavaScript runs
+before the write token is created and could tamper with later steps.
+App setup is [deferred by the maintainer](docs/tasks/herdr-update-bot.md).
+
+`.github/workflows/herdr-upstream.yml` is manual only. It builds the public app and core sources
+with the latest stable Rust and the Zig version from upstream's CI on Ubuntu 24.04, then runs the
+existing mod check and window smoke test. The app `ref` and separate `core-ref` default to `master`. Build duration and source commits
+appear in the job summary; screenshots and logs are artifacts.
 `.herdr-version` pins each component's linux-x86_64 archive in its third column and the other
 targets' archives as `<target>=<sha256>` columns. To move to a newer release, replace the pins with
 the output of `scripts/herdr-install.sh pin`, run the checks, and say in the pull request what

@@ -1,0 +1,107 @@
+name: Herdr upstream
+
+# Build from public sources using the toolchain and Linux packages in upstream's README/CI.
+# Core is a separate repository: its ref can be selected independently of the app's ref.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: herdrdev/herdr-app branch, tag or commit
+        type: string
+        default: master
+        required: true
+      core-ref:
+        description: herdrdev/herdr-core branch, tag or commit
+        type: string
+        default: master
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build app and core, check mods and smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '1'
+      HERDR_BIN: ${{ github.workspace }}/.build/upstream-bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: herdrdev/herdr-app
+          ref: ${{ inputs.ref }}
+          path: .build/herdr-app-src
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: herdrdev/herdr-core
+          ref: ${{ inputs.core-ref }}
+          path: .build/herdr-core-src
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: lts/*
+      # Zig must match what the upstream Ghostty build expects, so take it from upstream's CI.
+      - name: Read upstream's Zig version
+        id: zig
+        run: |
+          version="$(awk '$1 == "ZIG_VERSION:" { print $2; exit }' .build/herdr-app-src/.github/workflows/ci.yml)"
+          [ -n "$version" ] || { echo 'no ZIG_VERSION in upstream ci.yml' >&2; exit 1; }
+          printf 'version=%s\n' "$version" >>"$GITHUB_OUTPUT"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.zig.outputs.version }}
+      - name: Install Rust and Linux build/display dependencies
+        timeout-minutes: 10
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc +stable --version
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang libclang-dev libxcb1-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev libvulkan-dev mesa-vulkan-drivers \
+            libfontconfig-dev libfreetype-dev xvfb
+      - name: Build both binaries
+        id: compile
+        run: |
+          echo "started=$(date +%s)" >>"$GITHUB_OUTPUT"
+          (cd .build/herdr-app-src && cargo +stable build --locked -p herdr-app --bin herdr-app)
+          (cd .build/herdr-core-src && cargo +stable build --locked -p herdr-core --bin herdr-core)
+          mkdir -p "$HERDR_BIN"
+          cp .build/herdr-app-src/target/debug/herdr-app "$HERDR_BIN/"
+          cp .build/herdr-core-src/target/debug/herdr-core "$HERDR_BIN/"
+          ln -s herdr-core "$HERDR_BIN/hc"
+          "$HERDR_BIN/herdr-app" --version
+          "$HERDR_BIN/herdr-core" --version
+      - name: Report build duration and source commits
+        if: always() && steps.compile.outputs.started != ''
+        env:
+          STARTED: ${{ steps.compile.outputs.started }}
+          RESULT: ${{ steps.compile.outcome }}
+        run: |
+          elapsed=$(( $(date +%s) - STARTED ))
+          {
+            printf 'Herdr source build: **%s**, **%s seconds** (compilation and binary staging).\n\n' "$RESULT" "$elapsed"
+            printf 'App commit: %s\n\n' "$(git -C .build/herdr-app-src rev-parse HEAD)"
+            printf 'Core commit: %s\n' "$(git -C .build/herdr-core-src rev-parse HEAD)"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: herdr-app check each mod
+        run: scripts/herdr-check.sh "$HERDR_BIN/herdr-app"
+      - name: Open the built Herdr window with each layout
+        run: scripts/herdr-smoke.sh "$HERDR_BIN" .build/herdr-upstream-smoke
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: herdr-upstream-${{ github.run_attempt }}
+          path: .build/herdr-upstream-smoke/
+          retention-days: 7
+          if-no-files-found: ignore

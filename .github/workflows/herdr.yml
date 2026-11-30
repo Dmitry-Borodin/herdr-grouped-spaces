@@ -5,7 +5,7 @@ name: Herdr
 # with each repository layout shown, failing on any reported or logged error, and the Grouped
 # Spaces sidebar shown flat and with a groups file, also on a remote machine reached over ssh.
 # Screenshots and the preview.png candidate are kept as an artifact. Called by CI (pinned release)
-# and Herdr latest (weekly).
+# and Herdr latest (daily).
 on:
   workflow_call:
     inputs:
@@ -13,6 +13,14 @@ on:
         description: pinned (.herdr-version) or latest (releases.herdr.dev latest.json)
         required: true
         type: string
+
+    outputs:
+      app-version:
+        description: App version tested by this run
+        value: ${{ jobs.herdr.outputs.app-version }}
+      core-version:
+        description: Core version tested by this run
+        value: ${{ jobs.herdr.outputs.core-version }}
 
 permissions:
   contents: read
@@ -22,6 +30,9 @@ jobs:
     name: Herdr ${{ inputs.channel }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      app-version: ${{ steps.install.outputs.app-version }}
+      core-version: ${{ steps.install.outputs.core-version }}
     env:
       CHANNEL: ${{ inputs.channel }}
       HERDR_DIR: ${{ github.workspace }}/.build/herdr
@@ -34,12 +45,15 @@ jobs:
         with:
           node-version: lts/*
       - name: Install Herdr
+        id: install
         run: |
           bin="$(scripts/herdr-install.sh install "$CHANNEL" "$HERDR_DIR")"
           printf '%s\n' "$bin" >>"$GITHUB_PATH"
           printf 'HERDR_BIN=%s\n' "$bin" >>"$GITHUB_ENV"
           "$bin/herdr-app" --version
           "$bin/herdr-core" --version
+          printf 'app-version=%s\n' "$("$bin/herdr-app" --version | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
+          printf 'core-version=%s\n' "$("$bin/herdr-core" --version | cut -d' ' -f2)" >>"$GITHUB_OUTPUT"
       - name: herdr-app check each mod
         run: scripts/herdr-check.sh "$HERDR_BIN/herdr-app"
       - name: Install virtual display and software Vulkan
