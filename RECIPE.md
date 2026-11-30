@@ -40,24 +40,19 @@ that any tool can write. Without that file the sidebar looks and works exactly l
   A folded group shows a `●` when any hidden space is blocked or done.
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
   drag only drops within the same group and kind (main checkout, other repos, other worktrees)
-  and the same machine, because grouping would put any other drop back. No drag at all on a machine
-  waiting for git (its drawn order is not the saved one).
+  and the same machine, because grouping would put any other drop back, and none on a machine
+  that is away.
 - The group order is saved with `space.move`, as Herdr saves worktree nesting, so the numbered
   space shortcuts, next/previous space and other screens follow the sidebar.
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
   most every 5s), when a machine becomes ready, and every 60s while the window is in front. A
   failed read keeps the last good groups, and the `i` note gives Herdr's error.
 - A missing or unusable file changes nothing but the `i` note; a bad group is skipped and noted.
-- The order is saved (`space.move`) only for a machine that is ready, whose file is usable and
-  whose git checks for its spaces' current folders have finished, also with a failure (a space
-  at its machine's home needs none); until then the groups are drawn from the last answers and
-  nothing is saved. While a machine is away the mod does not save order on any machine; it
-  catches up when the machine is back. A check that never finishes is reported by the `i` note.
-- Sends are bounded so two disagreeing screens stop fighting and an outage heals: per machine at
-  most three order batches plus five retries of one that did not land (counted only while
-  connected), then one a minute for five minutes, then none until its file, spaces, folders or
-  repo answers change (not branch or ahead/behind), it reconnects or the order holds for a minute.
-  From the first held send until the order lands, the `i` note says "order not saved".
+- The whole drawn order is saved in one batch, and only while every machine with a space is
+  ready and git has finished checking (also with a failure) every space's folder on machines with
+  a usable file; until then nothing is saved and the groups are drawn from the last answers. At
+  most 6 batches a minute per screen, so two screens that disagree or writes that fail cost
+  little. The `i` note says when the order has not been saved for a minute, or the budget holds it.
 
 ## Built from
 
@@ -67,10 +62,10 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - `mods/grouped-spaces/main.js`: a copy of Herdr's shipped `spaces` mod (`base/<version>/spaces/`)
   with hooks marked `grouped-spaces:`. They are the second import line, `initGroups` in `init`,
   `checkGroups` in the 250ms `checkNew` timer, `gitFor()` for each row's git in `ordered()`,
-  `arranged()` before Herdr's own `space.move` batch (it returns the order to persist and keeps
-  the drawn one in `groupDrawn`, which `ordered()` returns), the `gitKnown` marks where `check()`
-  finishes, `withHeads()` at both places `grouped()` draws rows, the same-group check
-  in the row's drag, and the note in `render()`.
+  `arranged()` before Herdr's own `space.move` batch (the order drawn and saved), `hold()` in
+  front of that batch (not now: a machine away, git pending, or 6 batches in the last minute),
+  the `gitKnown` marks where `check()` finishes, `withHeads()` at both places `grouped()` draws
+  rows, the same-group and ready checks in the row's drag, and the note in `render()`.
 - `mods/grouped-spaces/grouping.js`: no imports; `parseGroups`, `arrange`, `matchGroup` and
   `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
 - `mod.json`: `{"place": "none", "title": "Grouped Spaces"}`, like the shipped `spaces`.
