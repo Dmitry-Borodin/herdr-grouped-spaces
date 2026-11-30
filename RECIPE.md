@@ -49,9 +49,10 @@ for when it saves the order (below).
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
   most every 5s), when a machine becomes ready, and every 60s while the window is in front. A
   failed read keeps the last good groups, and the `i` note gives Herdr's error.
-- A missing or unusable file changes nothing but the `i` note and when the order is saved (the
-  ready and 6-a-minute rules below also hold the shipped worktree nesting); a bad group is skipped
-  and noted.
+- With a missing or unusable file the rows are drawn and look as in Herdr; only the `i` note,
+  when the order is saved (the ready and 6-a-minute rules below also hold the shipped worktree
+  nesting) and drags differ: the sibling and ready checks above apply without a groups file too.
+  A bad group is skipped and noted.
 - The whole drawn order is saved in one batch, and only while every machine with a space is
   ready and git has finished checking (also with a failure) every space's folder on machines with
   a usable file; until then nothing is saved and the groups are drawn from the last answers. At
@@ -70,8 +71,9 @@ for when it saves the order (below).
   `ordered()`, `gitFor()` for each row's git there, `arranged()` after it (the order drawn and
   saved by Herdr's own `space.move` batch, and checked again at a drop), `hold()` in
   front of that batch (not now: a machine away, git pending, or 6 batches in the last minute),
-  the `gitKnown` marks where `check()` finishes, `withHeads()` at both places `grouped()` draws
-  rows, the same-group and ready checks in the row's drag, and the note in `render()`.
+  `rewind()` first in `checkNew`, `ordered()` and `check()` (one clock reading for each stored
+  time, shifted when the clock is set back), `withHeads()` at both places `grouped()` draws
+  rows, the sibling, same-group and ready checks in the row's drag, and the note in `render()`.
 - `mods/grouped-spaces/grouping.js`: no imports; `parseGroups`, `arrange`, `matchGroup` and
   `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
 - `mod.json`: `{"place": "none", "title": "Grouped Spaces"}`, like the shipped `spaces`.
@@ -91,11 +93,11 @@ for when it saves the order (below).
   home-relative path.
 - Remote space ids carry a `<machine>/` prefix; files on that machine may list either form.
 - Keep worktree units whole: a worktree nested under its open checkout moves with it.
-- Never persist an order from "not known yet": a worktree joins its group through git, and the
-  shipped check stores `null` both for "not a repo" and for a pending check. Keep a set of places
-  whose check finished (`gitKnown`), also with a failure, so one failing space cannot block its
-  machine, and gate writes on it, not on `key in git`. A grace period does not help: after it,
-  two screens fight.
+- Never persist an order from "not known yet": a worktree joins its group through git. The shipped
+  check stores a place's key in `git` only when it finishes, also with a failure (`null`), so a
+  key present (`known()`, `Object.hasOwn`) is an answer and one failing space cannot block its
+  machine; a first check in flight leaves it absent. Gate writes on that. A grace period does not
+  help: after it, two screens fight.
 - Theme lookups by a name from the file must use only Herdr's color names: `constructor` and
   friends would return prototype functions.
 - `ml_auto()` collapsed the header row in Herdr 0.1.18 (the `+` vanished); the note fills the gap
@@ -110,8 +112,9 @@ for when it saves the order (below).
 ## Done when
 
 - `herdr-app check mods/grouped-spaces` passes, and `node --test` and `node scripts/lint.mjs` pass.
-- With no groups file, `main-grouped` looks and behaves like `main` (the render tests compare the
-  two element by element), apart from the `i` note and when the order is saved.
+- With no groups file, `main-grouped` draws its rows and looks like `main` (the render tests compare
+  the two element by element), apart from the `i` note; the order is saved by the rules above, and
+  drags keep the sibling and ready checks.
 - With a groups file naming a main checkout folder, opening spaces on that checkout, a nested repo
   in it, a linked worktree of it, another project and a plain folder puts them in the order
   checkout, worktree, nested repo, other project, plain folder (`herdr-app ls`), and the sidebar

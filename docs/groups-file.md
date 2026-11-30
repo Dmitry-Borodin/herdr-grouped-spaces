@@ -110,13 +110,16 @@ script and a coding agent:
 
 1. A tool that rewrites the file on its own marks every group it writes with a field
    `x-<tool>`, a name fixed in its code, and changes only groups with its mark.
-2. Keep everything else as it is: other groups with all their fields and places, and top-level
-   keys. Add new groups after the existing ones.
+2. Keep everything else as it is: copy every group you do not own as its original JSON text,
+   unchanged and in its original place, not parsed and written out again (that would turn a
+   `1.0` into `1`). Keep top-level keys. Add new groups after the existing ones.
 3. If an id you want is taken by another group, choose another id.
 4. If the file is not a JSON object with `"schema": 1` and a `groups` array, do not write it; say
    so instead.
-5. Read the file just before writing it, write atomically, and make a second run with nothing new
-   change nothing.
+5. Read the file, then read it again just before the rename: if it changed since your first read,
+   start again from the new content (or give up) instead of writing over it. This narrows the race
+   but does not close it: writers that can run at the same time must take turns. Write
+   atomically, and make a second run with nothing new change nothing.
 
 A group without a tool's mark is the person's. The person, or an agent on their request, may
 change any group; an agent asked once updates groups by id and needs no mark. A person who edits

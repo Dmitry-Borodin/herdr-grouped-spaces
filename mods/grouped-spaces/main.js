@@ -280,7 +280,6 @@ export default class Spaces extends View {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
-        this.gitKnown?.add(key); // grouped-spaces: a finished check is an answer, also a failed one
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
@@ -293,13 +292,11 @@ export default class Spaces extends View {
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
-      this.gitKnown?.add(key); // grouped-spaces: a real answer
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
       this.git[key] ??= null;
       this.unsure.add(key);
-      this.gitKnown?.add(key); // grouped-spaces: finished; a machine that is away holds its order anyway
     }
   }
 
@@ -331,9 +328,6 @@ export default class Spaces extends View {
     this.groupFiles = {}; // machineKey -> { state, error, sig, readAt, wanted, ready, reading }
     this.groupOf = {}; // space -> { key, title, color, rank } at the last rowsFor()
     this.drawn = new Map(); // space -> its row ({ w, g, tree }) at the last rowsFor()
-    // Places whose git check finished, also with a failure; a check in flight stores null in
-    // this.git but is not an answer.
-    this.gitKnown = new Set();
     this.lastGit = {}; // space -> its git info at the last place that had a real answer
     this.sent = []; // when the last automatic batches went out, at most SENDS within WINDOW
     this.held = null; // why the last render saved no order: { why: "away" | "git" | "pace", machine, count }
@@ -347,8 +341,6 @@ export default class Spaces extends View {
   // Read a machine's file again when its spaces or their folders change (at most every 5 s),
   // when its layout becomes ready, and every minute while the window is in front.
   checkGroups(now, sp, cx) {
-    // Answers for places the shipped due() forgot are gone with them.
-    for (const k of this.gitKnown) if (!(k in this.git)) this.gitKnown.delete(k);
     const sigs = signature(sp);
     // A paced order is sent again once the budget allows, also without a change.
     if (this.held?.why === "pace" && this.sent.some((t) => now - t >= WINDOW)) cx.notify();
@@ -389,15 +381,20 @@ export default class Spaces extends View {
     });
   }
 
+  // Whether git has answered for a place: every finished check stores its key in this.git, also a
+  // failed one (null); a first check in flight stores nothing.
+  known(key) {
+    return Object.hasOwn(this.git, key);
+  }
+
   // The git info ordered() uses for a space: its place's answer; on a machine with a usable groups
-  // file, while its current place has no real answer yet (a cd, a check in flight or failing),
-  // the last real answer it had, so nothing on screen changes until git has spoken.
+  // file, while its current place has no answer yet (a cd, a first check in flight), the last
+  // answer it had, so nothing on screen changes until git has spoken.
   gitFor(w, ps) {
     const key = where(w, ps);
-    this.lastGit ??= {};
-    if (this.gitKnown?.has(key)) return (this.lastGit[w.id] = this.git[key] ?? null);
-    if (this.groupFiles?.[machineKey(w.machine)]?.state?.status === "ok" && w.id in this.lastGit) return this.lastGit[w.id];
-    return this.git[key] ?? null;
+    if (this.known(key)) return (this.lastGit[w.id] = this.git[key]);
+    if (this.groupFiles[machineKey(w.machine)]?.state?.status === "ok" && w.id in this.lastGit) return this.lastGit[w.id];
+    return null;
   }
 
   // The rows in group order, drawn and (unless hold() says not now) saved by the shipped batch in
@@ -543,7 +540,7 @@ export default class Spaces extends View {
       if (this.groupFiles[m]?.state?.status !== "ok") continue;
       const places = out.filter((r) => machineKey(r.w.machine) === m).map((r) => where(r.w, ps));
       // An empty place (a space at its machine's home) is never asked about: nothing to wait for.
-      const count = places.filter((k) => JSON.parse(k)[1] && !this.gitKnown.has(k)).length;
+      const count = places.filter((k) => JSON.parse(k)[1] && !this.known(k)).length;
       if (count) return { why: "git", machine: m, count };
     }
     this.sent = this.sent.filter((t) => now - t < WINDOW);
@@ -591,7 +588,7 @@ export default class Spaces extends View {
     const sp = spaces(), ps = panes();
     const now = Date.now(); // grouped-spaces: a clock set back shifts stored times before any is written
     this.rewind(now);
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || now - (this.born[w.id] ??= now) > 1500; // grouped-spaces: one clock reading
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const out = this.rowsFor(sp, ps); // grouped-spaces: group order, persisted below
     // Simulate the batch so later indexes include earlier moves. An attempted
@@ -607,7 +604,7 @@ export default class Spaces extends View {
     } else if (this.ordering?.key !== key || this.orderingDue(now)) {
       this.sent.push(now); // grouped-spaces: charged where it is sent
       const moved = new Set();
-      this.ordering = { key, at: Date.now(), machines: [] };
+      this.ordering = { key, at: now, machines: [] }; // grouped-spaces: one clock reading
       for (let i = 0; i < out.length; i++) {
         const from = order.indexOf(out[i].w.id);
         if (from === i) continue;

@@ -47,7 +47,6 @@ function learnGit(view, s) {
   view.git[JSON.stringify([machine, s.folder])] = s.repo ? {
     name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
   } : null;
-  view.gitKnown?.add(JSON.stringify([machine, s.folder]));
 }
 
 // Apply the space.move batch the view asked for, as the core would.
@@ -353,10 +352,11 @@ test("start: nothing moves before git has answered; the worktree then joins its 
 });
 
 test("not an answer: a check in flight sends no moves", async () => {
-  const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  const { view, cx, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
   learn([STARTUP[0], STARTUP[2]]);
-  // What the shipped check leaves for the worktree's place while it runs: null.
-  view.git[keyOf(STARTUP[1])] = null;
+  env.exec = () => new Promise(() => {}); // git has not answered yet
+  view.check(keyOf(STARTUP[1]), cx);
+  assert.equal(Object.hasOwn(view.git, keyOf(STARTUP[1])), false, "the shipped check stores nothing while it runs");
   for (let i = 0; i < 3; i++) { view.render(); flush(); }
   assert.equal(moveCount(), 0);
   assert.deepEqual(order(), ["acme", "fx", "web"]);
@@ -473,7 +473,7 @@ function draw(view) {
       assert.ok(env.machines.some((m) => (m.name ?? null) === (s.machine ?? null) && m.layout === "ready"), `I1: ${s.id}'s machine is ready`);
       const at = placeOf(s);
       if (view.groupFiles[s.machine ?? ""]?.state?.status === "ok" && at) {
-        assert.ok(view.gitKnown.has(JSON.stringify([s.machine ?? null, at])), `I2: git answered for ${s.id} at ${at}`);
+        assert.ok(Object.hasOwn(view.git, JSON.stringify([s.machine ?? null, at])), `I2: git answered for ${s.id} at ${at}`);
       }
     }
     assert.deepEqual(batch, shippedBatch(saved, view.targetIds), "I3: the shipped batch to the whole drawn order");
@@ -720,6 +720,32 @@ test("a queued git check that starts after a clock set back is not repeated", ()
   view.checkNew(cx);
   await settle();
   assert.equal(looks.filter((c) => c === "/r6").length, 1, "not looked at again before the minute's fallback");
+}));
+
+test("a clock set back while a render runs: the render stores one reading, so a lost batch still waits 1 s", () => withClock(async () => {
+  const { view } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  const machines = env.machines;
+  let jump = true;
+  // machines() is read after the render's rows are built and before its batch is stamped.
+  Object.defineProperty(env, "machines", {
+    configurable: true, enumerable: true,
+    get() { if (jump) { jump = false; clock.now -= 3600000; } return machines; },
+  });
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0, "sent; the core loses it");
+  assert.equal(jump, false, "the clock was set back during the render");
+  Object.defineProperty(env, "machines", { configurable: true, enumerable: true, writable: true, value: machines });
+  for (let t = 250; t < 1250; t += 250) {
+    clock.now += 250;
+    env.runs.length = 0;
+    view.render();
+    assert.equal(moveCount(), 0, `not retried after ${t} ms`);
+  }
+  clock.now += 250;
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0, "retried once 1 s has passed since the set back was seen");
 }));
 
 test("after a clock set back the groups file is still read again every minute", () => withClock(async () => {
@@ -1076,12 +1102,12 @@ test("a new space leaves the headers on screen as they were", async () => {
   assert.equal(moveCount(), 0, "the new space's git has not answered");
 });
 
-test("two screens: one that is unsure about a space sends nothing; the order is the other's", async () => {
+test("two screens: one whose git check of a space still runs sends nothing; the order is the other's", async () => {
   const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   const b = await mountMore(Grouped, LOCAL, { git: false });
   for (const s of LOCAL.slice(1)) learnGit(b.view, s);
-  b.view.git[keyOf(LOCAL[0])] = null;
-  b.view.unsure.add(keyOf(LOCAL[0]));
+  env.exec = () => new Promise(() => {});
+  b.view.check(keyOf(LOCAL[0]), b.cx);
   for (let i = 0; i < 4; i++) {
     env.runs.length = 0;
     b.view.render();
