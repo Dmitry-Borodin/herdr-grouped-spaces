@@ -621,7 +621,7 @@ test("a clock set back keeps the budget: still at most 6 batches a minute, and s
   const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
   exhaust(view);
   clock.now -= 3600000;
-  view.checkGroups(clock.now, env.spaces, cx); // the 250 ms timer
+  view.checkNew(cx); // the 250 ms timer
   let sentAt = null;
   for (let t = 0; t <= 60000 && sentAt === null; t += 1000) {
     if (draw(view).batch.length) sentAt = t; // draw() checks the budget, shifted with the clock
@@ -645,18 +645,52 @@ test("after a clock set back, a lost batch's retry and a held order's note need 
     for (let t = 0; t <= 61000; t += 1000) { draw(view); clock.now += 1000; }
     assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/);
     clock.now -= 3600000;
-    view.checkGroups(clock.now, env.spaces, cx);
+    view.checkNew(cx);
     assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/, "the note stays");
+  }
+}));
+
+test("a clock set back is applied before a new row or a git check is stamped", () => withClock(async () => {
+  for (const entry of ["timer", "render"]) {
+    const { view, cx } = await mount(Grouped, [at("cloud", "old")], { machines: READY });
+    view.render();
+    env.spaces.push({ ...at("cloud", "new"), name: "new", tabs: [] });
+    env.exec = () => new Promise(() => {}); // its git never answers
+    clock.now -= 3600000;
+    if (entry === "timer") view.checkNew(cx);
+    assert.equal(findById(view.render(), "space-cloud/new"), null, `${entry}: a new row waits its 1.5 s`);
+    clock.now += 1500;
+    view.checkNew(cx);
+    assert.equal(findById(view.render(), "space-cloud/new"), null, `${entry}: still within 1.5 s`);
+    clock.now += 1;
+    assert.ok(findById(view.render(), "space-cloud/new"), `${entry}: shown after 1.5 s`);
+  }
+  {
+    const { view, cx, settle } = await mount(Grouped, [], { machines: READY });
+    view.render();
+    env.spaces.push({ ...at("cloud", "new"), name: "new", tabs: [] });
+    let looks = 0;
+    env.exec = async (_p, args) => {
+      if (args.at(-1) === "--show-toplevel") looks++;
+      return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": "/new", "--git-common-dir": "/new/.git" }[args.at(-1)] ?? "0 0"}\n` };
+    };
+    clock.now -= 3600000;
+    view.checkNew(cx);
+    await settle();
+    clock.now += 250;
+    view.checkNew(cx);
+    await settle();
+    assert.equal(looks, 1, "the new place is not looked at again before the minute's fallback");
   }
 }));
 
 test("after a clock set back the groups file is still read again every minute", () => withClock(async () => {
   const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
   clock.now += 1000;
-  view.checkGroups(clock.now, env.spaces, cx);
+  view.checkNew(cx);
   const reads = env.reads.length;
   clock.now -= 3600000;
-  for (let t = 0; t < 61000; t += 250) { clock.now += 250; view.checkGroups(clock.now, env.spaces, cx); }
+  for (let t = 0; t < 61000; t += 250) { clock.now += 250; view.checkNew(cx); }
   await settle();
   assert.equal(env.reads.length, reads + 1, "one reread within the minute");
 }));
@@ -722,6 +756,124 @@ test("a drop is refused when a git answer arrives between hover and release, and
     await settle();
   }
 });
+
+// Presses `from` and hovers `onto` in a fresh render; returns the release, which returns the moves
+// it sent (applied as the core would).
+function dragOnto(view, cx, from, onto) {
+  const target = findById(view.render(), `space-${onto}`);
+  view.pressed = from;
+  handlers(target).on_mouse_move({}, cx);
+  assert.equal(view.over, onto, "a drop target as drawn");
+  return () => {
+    env.runs.length = 0;
+    handlers(target).on_mouse_up({}, cx);
+    return flush();
+  };
+}
+const CLOUD_GROUP = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b", "c", "main"] }] }) };
+// git on cloud: each folder in `worktrees` is a worktree of /else's repo; any other is no repo.
+const worktreesAt = (worktrees) => async (_p, args, { cwd }) => (worktrees.includes(cwd)
+  ? { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": "/else/.git" }[args.at(-1)] ?? "0 0"}\n` }
+  : { code: 128, stdout: "", stderr: "fatal: not a git repository" });
+// A drop that is sent lands; the next render then has nothing to put back.
+function nothingPutBack(view) {
+  env.runs.length = 0;
+  view.render();
+  assert.deepEqual(moves(), [], "the next render moves nothing back");
+}
+
+test("a drop is checked at release against git then: a recheck that lands after a cd away and back", () => withClock(async () => {
+  const spaces = [at("cloud", "b"), at("cloud", "a", { tabs: [{ id: "t" }] })];
+  const { view, cx, settle } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY, git: false });
+  env.panes = [{ tab: "t", cwd: "/a" }];
+  const answers = worktreesAt(["/a"]);
+  env.exec = answers;
+  view.checkNew(cx);
+  await settle();
+  view.render();
+  assert.equal(view.groupOf["cloud/a"].rank, 2, "a worktree ranks below b");
+  let answer;
+  const pending = new Promise((r) => { answer = r; });
+  let started = 0;
+  env.exec = (...args) => (++started > 4 ? new Promise(() => {}) : pending.then(() => answers(...args)));
+  clock.now += 60001;
+  view.checkNew(cx); // the minute's recheck of /a (four git runs); its answer waits
+  clock.now += 250;
+  env.panes[0].cwd = "/b";
+  view.checkNew(cx); // a cd away forgets /a's answer
+  view.render();
+  clock.now += 250;
+  env.panes[0].cwd = "/a";
+  view.checkNew(cx); // and back, while the recheck still runs
+  const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+  answer();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.git[keyOf(spaces[1])]?.linked, true, "the recheck landed");
+  assert.deepEqual(release(), [], "a and b no longer share a rank");
+  nothingPutBack(view);
+}));
+
+test("a drop is checked at release against the terminal's folder: a cd into a worktree git already knows", () => withClock(async () => {
+  for (const poll of [false, true]) {
+    const spaces = [at("cloud", "b"), at("cloud", "a", { tabs: [{ id: "t" }] }), at("cloud", "c")];
+    const { view, cx, settle } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY, git: false });
+    env.panes = [{ tab: "t", cwd: "/a" }];
+    env.exec = worktreesAt(["/c"]);
+    view.checkNew(cx);
+    await settle();
+    const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+    env.exec = () => new Promise(() => {}); // the cd's own check never finishes
+    clock.now += 250;
+    env.panes[0].cwd = "/c";
+    if (poll) view.checkNew(cx);
+    assert.deepEqual(release(), [], `poll ${poll}: a is in c's worktree now, another rank than b`);
+    nothingPutBack(view);
+    assert.equal(view.groupOf["cloud/a"].rank, view.groupOf["cloud/c"].rank);
+  }
+}));
+
+test("a drop is checked at release against the spaces then: a main checkout closed during the drag", () => withClock(async () => {
+  for (const poll of [false, true]) {
+    const spaces = [at("cloud", "b"), at("cloud", "main", { repo: "/main/.git" }), at("cloud", "a", { repo: "/main/.git", linked: true })];
+    const { view, cx } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY });
+    const release = dragOnto(view, cx, "cloud/a", "cloud/b"); // a under main shares main's rank with b
+    env.spaces = env.spaces.filter((s) => s.id !== "cloud/main");
+    if (poll) view.checkNew(cx);
+    assert.deepEqual(release(), [], `poll ${poll}: without main, a is a worktree of its own rank`);
+    nothingPutBack(view);
+  }
+}));
+
+test("a drop drawn after another screen reordered the spaces is sent, also after the timer saw the change", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at("cloud", "b"), at("cloud", "a"), at("cloud", "c")], { files: CLOUD_GROUP, machines: READY });
+  view.render();
+  env.spaces.reverse(); // the other screen's order: c, a, b
+  const release = dragOnto(view, cx, "cloud/a", "cloud/c");
+  clock.now += 250;
+  view.checkNew(cx);
+  assert.deepEqual(release(), [{ id: "cloud/a", index: 1 }]);
+  nothingPutBack(view);
+}));
+
+test("a remote file read given up on does not cancel a local drop", () => withClock(async () => {
+  const both = JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b"] }] });
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: both }, machines: READY });
+  let finish;
+  env.files[`cloud:${FILE}`] = new Promise((r) => { finish = r; });
+  env.spaces.push({ ...at("cloud", "r"), name: "r", tabs: [] });
+  clock.now += 250;
+  view.checkNew(cx); // starts cloud's read
+  assert.ok(view.groupFiles.cloud.reading);
+  env.spaces.pop();
+  clock.now += 250;
+  view.checkNew(cx); // cloud has no spaces left: its read is not used
+  assert.equal(view.groupFiles.cloud, undefined);
+  const release = dragOnto(view, cx, "a", "b");
+  finish(both);
+  await settle();
+  assert.deepEqual(release(), [{ id: "a", index: 1 }]);
+  nothingPutBack(view);
+}));
 
 test("matrix 7: drags: none on a machine that is away; a local drop while another machine is away; a drop while git is pending", async () => {
   const two = [at(null, "b"), at("cloud", "r"), at("cloud", "s")];

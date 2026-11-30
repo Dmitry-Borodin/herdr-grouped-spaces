@@ -42,7 +42,7 @@ for when it saves the order (below).
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
   drag only drops within the same group and kind (main checkout, other repos, other worktrees)
   and the same machine, because grouping would put any other drop back, and none on a machine
-  that is away.
+  that is away. At release this is checked again against the sidebar as it would be drawn then.
 - The group order is saved with `space.move`, as Herdr saves worktree nesting, so the numbered
   space shortcuts, next/previous space and other screens follow the sidebar.
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
@@ -65,8 +65,9 @@ for when it saves the order (below).
   `scripts/make-layout.mjs` from the pristine copy in `base/<version>/layouts/main.json`.
 - `mods/grouped-spaces/main.js`: a copy of Herdr's shipped `spaces` mod (`base/<version>/spaces/`)
   with hooks marked `grouped-spaces:`. They are the second import line, `initGroups` in `init`,
-  `checkGroups` in the 250ms `checkNew` timer, `gitFor()` for each row's git in `ordered()`,
-  `arranged()` before Herdr's own `space.move` batch (the order drawn and saved), `hold()` in
+  `checkGroups` in the 250ms `checkNew` timer, `rowsFor()` with Herdr's worktree nesting from
+  `ordered()`, `gitFor()` for each row's git there, `arranged()` after it (the order drawn and
+  saved by Herdr's own `space.move` batch, and checked again at a drop), `hold()` in
   front of that batch (not now: a machine away, git pending, or 6 batches in the last minute),
   the `gitKnown` marks where `check()` finishes, `withHeads()` at both places `grouped()` draws
   rows, the same-group and ready checks in the row's drag, and the note in `render()`.
