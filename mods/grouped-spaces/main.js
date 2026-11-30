@@ -262,6 +262,7 @@ export default class Spaces extends View {
   // One place's git: branch, ahead/behind, its repo.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
+    const before = this.gitInput?.(key); // grouped-spaces:
     this.checked[key] = Date.now();
     this.unsure.delete(key);
     try {
@@ -277,7 +278,7 @@ export default class Spaces extends View {
           this.unsure.add(key);
           this.git[key] ??= null;
         } else this.git[key] = null;
-        this.gitKnown?.add(key); // grouped-spaces: a finished check is an answer, also a failed one
+        this.answered?.(key, before); // grouped-spaces: a finished check is an answer, also a failed one
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
@@ -290,13 +291,13 @@ export default class Spaces extends View {
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
-      this.gitKnown?.add(key); // grouped-spaces: a real answer
+      this.answered?.(key, before); // grouped-spaces: a real answer
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
       this.git[key] ??= null;
       this.unsure.add(key);
-      this.gitKnown?.add(key); // grouped-spaces: finished; a machine that is away holds its order anyway
+      this.answered?.(key, before); // grouped-spaces: finished; a machine that is away holds its order anyway
     }
   }
 
@@ -325,7 +326,11 @@ export default class Spaces extends View {
   // grouped-spaces: project groups from each machine's groups file (see grouping.js and
   // docs/groups-file.md). Everything from here to the next shipped method is this mod's.
   initGroups(cx) {
-    this.groupFiles = {}; // machineKey -> { state, error, revision, sig, readAt, wanted, ready, reading }
+    this.groupFiles = {}; // machineKey -> { state, error, text, sig, readAt, wanted, ready, reading }
+    // Counts changes between renders that can regroup or rerank a row: a groups file installed, a
+    // git answer that grouping uses, a machine's spaces or readiness. A drop needs the count the
+    // last render saw.
+    this.epoch = 0;
     this.groupOf = {}; // space -> { key, title, color, rank } at the last ordered()
     // Places whose git check finished, also with a failure; a check in flight stores null in
     // this.git but is not an answer.
@@ -352,8 +357,9 @@ export default class Spaces extends View {
     for (const m of Object.keys(this.groupFiles)) if (m && !(m in sigs)) delete this.groupFiles[m];
     for (const m of new Set(["", ...Object.keys(sigs)])) {
       const f = this.groupFiles[m] ??= { state: null, sig: null, readAt: -Infinity, wanted: true, ready: false, reading: false };
-      if (f.sig !== (sigs[m] ?? "")) { f.sig = sigs[m] ?? ""; f.wanted = true; }
+      if (f.sig !== (sigs[m] ?? "")) { f.sig = sigs[m] ?? ""; f.wanted = true; this.epoch++; }
       if (ready[m] && !f.ready) f.wanted = true;
+      if (f.ready !== Boolean(ready[m])) this.epoch++;
       f.ready = Boolean(ready[m]);
       const since = now - f.readAt;
       // A read that never settles (a stuck machine) must not stop later reads.
@@ -379,7 +385,7 @@ export default class Spaces extends View {
       if (f.read !== read) return; // given up on (READ_TIMEOUT); a newer read owns the state
       f.error = error;
       if (state) {
-        if (text !== f.text) f.revision = (f.revision ?? 0) + 1;
+        if (text !== f.text) this.epoch++;
         Object.assign(f, { state, text });
       }
       f.reading = false;
@@ -402,7 +408,7 @@ export default class Spaces extends View {
   // ordered(). Machines without a usable file are the shipped sidebar.
   arranged(out) {
     this.groupOf = {};
-    this.groupRevisions = this.revisions();
+    this.drawnEpoch = this.epoch;
     for (const id of Object.keys(this.lastGit ?? {})) if (!out.some((r) => r.w.id === id)) delete this.lastGit[id];
     const states = {};
     for (const [m, f] of Object.entries(this.groupFiles ?? {})) states[m] = f.state;
@@ -549,9 +555,9 @@ export default class Spaces extends View {
     return this.sent.length >= SENDS ? { why: "pace" } : null;
   }
 
-  // Herdr's mods have no monotonic clock. A wall clock set back (below the last reading) moves the
-  // sends, the hold's start and the retry's start back with it, so the budget and delays keep
-  // their length; one set forward only shortens them. Returns the shift.
+  // Herdr's mods have no monotonic clock. A wall clock set back (below the last reading) moves every
+  // stored time back with it, so the budget, delays and polls keep their length; one set forward
+  // only shortens them. Returns the shift.
   rewind(now) {
     const shift = (this.lastNow ?? now) - now;
     this.lastNow = now;
@@ -559,21 +565,30 @@ export default class Spaces extends View {
     this.sent = this.sent.map((t) => t - shift);
     if (this.heldSince !== null) this.heldSince -= shift;
     if (this.ordering) this.ordering.at -= shift;
+    for (const f of Object.values(this.groupFiles)) f.readAt -= shift; // polling and READ_TIMEOUT
+    for (const k of Object.keys(this.checked)) this.checked[k] -= shift; // the git FALLBACK
+    for (const id of Object.keys(this.born)) this.born[id] -= shift; // a new row's 1.5 s
     return shift;
   }
 
-  // The groups files' revisions: a drop is checked against the groups that were last drawn.
-  revisions() {
-    return JSON.stringify(Object.entries(this.groupFiles ?? {}).map(([m, f]) => [m, f.revision ?? 0]));
+  // What grouping uses of a place's git: its repo and whether it is a worktree, once answered.
+  gitInput(key) {
+    return this.gitKnown.has(key) ? JSON.stringify([this.git[key]?.repo ?? null, Boolean(this.git[key]?.linked)]) : null;
+  }
+
+  // A finished git check: an answer from now on; one that changes what grouping uses counts.
+  answered(key, before) {
+    this.gitKnown.add(key);
+    if (this.gitInput(key) !== before) this.epoch++;
   }
 
   // grouped-spaces: a drop target only within the dragged space's machine, group and rank (main,
   // repos, worktrees), the order grouping keeps, so a drop is never undone; and not while that
-  // machine is away. Checked again at the drop, and not once a file read since the last render
-  // may have moved either row.
+  // machine is away. Checked again at the drop, and not once anything since the last render may
+  // have moved either row (epoch).
   canDrop(from, w) {
     const source = spaces().find((s) => s.id === from);
-    return Boolean(source) && this.groupRevisions === this.revisions() && (source.machine ?? null) === (w.machine ?? null)
+    return Boolean(source) && this.drawnEpoch === this.epoch && (source.machine ?? null) === (w.machine ?? null)
       && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
       && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
       && isReady(w.machine);

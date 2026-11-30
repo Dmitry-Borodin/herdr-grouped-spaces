@@ -650,6 +650,17 @@ test("after a clock set back, a lost batch's retry and a held order's note need 
   }
 }));
 
+test("after a clock set back the groups file is still read again every minute", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
+  clock.now += 1000;
+  view.checkGroups(clock.now, env.spaces, cx);
+  const reads = env.reads.length;
+  clock.now -= 3600000;
+  for (let t = 0; t < 61000; t += 250) { clock.now += 250; view.checkGroups(clock.now, env.spaces, cx); }
+  await settle();
+  assert.equal(env.reads.length, reads + 1, "one reread within the minute");
+}));
+
 test("matrix 5: a reverted order is sent again after 1 s; away and back again and again stays within the budget", () => withClock(async () => {
   const spaces = [at(null, "b"), at("cloud", "r"), at(null, "a")];
   {
@@ -680,6 +691,37 @@ test("matrix 5: a reverted order is sent again after 1 s; away and back again an
     converge(view, "writes work again");
   }
 }));
+
+test("a drop is refused when a git answer arrives between hover and release, and works otherwise", async () => {
+  const spaces = [at("cloud", "b"), at("cloud", "a")];
+  const files = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b"] }] }) };
+  for (const answer of [true, false]) {
+    const { view, cx, settle, learn } = await mount(Grouped, spaces, { files, machines: READY, git: false });
+    learn([spaces[0]]);
+    let release;
+    const pending = new Promise((r) => { release = r; });
+    env.exec = async (_program, args) => {
+      await pending; // git answers that a is a linked worktree of another repo: another rank
+      const opt = args.at(-1);
+      const stdout = opt === "--show-toplevel" ? "/a" : opt === "--git-common-dir" ? "/other/.git" : args[0] === "symbolic-ref" ? "refs/heads/x" : "0 0";
+      return { code: 0, stdout: `${stdout}\n`, stderr: "" };
+    };
+    view.refreshGit([keyOf(spaces[1])], cx);
+    const target = findById(view.render(), "space-cloud/b");
+    view.pressed = "cloud/a";
+    handlers(target).on_mouse_move({}, cx);
+    assert.equal(view.over, "cloud/b");
+    if (answer) {
+      release();
+      await settle();
+    }
+    env.runs.length = 0;
+    handlers(target).on_mouse_up({}, cx);
+    assert.deepEqual(moves().map((r) => r[1]), answer ? [] : [{ id: "cloud/a", index: 1 }], answer ? "git answered: no drop" : "a normal drop");
+    release();
+    await settle();
+  }
+});
 
 test("matrix 7: drags: none on a machine that is away; a local drop while another machine is away; a drop while git is pending", async () => {
   const two = [at(null, "b"), at("cloud", "r"), at("cloud", "s")];
