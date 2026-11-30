@@ -4,7 +4,8 @@ Herdr's own window with one change: the spaces list in the sidebar is grouped by
 group has a foldable header with a colored dot and the project's name, and its spaces sit under it
 in a steady order: the main checkout with its worktrees, then nested repos, then other worktrees.
 Groups come from a small JSON file on each machine (`~/.config/herdr-grouped-spaces/groups.json`)
-that any tool can write. Without that file the sidebar looks and works exactly like Herdr's.
+that any tool can write. Without that file the sidebar looks and works like Herdr's, except
+for when it saves the order (below).
 
 ![Grouped Spaces](preview.png)
 
@@ -47,12 +48,15 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 - The file is read when the sidebar starts, when a machine's spaces or their folders change (at
   most every 5s), when a machine becomes ready, and every 60s while the window is in front. A
   failed read keeps the last good groups, and the `i` note gives Herdr's error.
-- A missing or unusable file changes nothing but the `i` note; a bad group is skipped and noted.
+- A missing or unusable file changes nothing but the `i` note and when the order is saved (the
+  ready and 6-a-minute rules below also hold the shipped worktree nesting); a bad group is skipped
+  and noted.
 - The whole drawn order is saved in one batch, and only while every machine with a space is
   ready and git has finished checking (also with a failure) every space's folder on machines with
   a usable file; until then nothing is saved and the groups are drawn from the last answers. At
   most 6 batches a minute per screen, so two screens that disagree or writes that fail cost
-  little. The `i` note says when the order has not been saved for a minute, or the budget holds it.
+  little. With a usable file, the `i` note says when the order has not been saved for a minute, or
+  the budget holds it.
 
 ## Built from
 
@@ -105,7 +109,7 @@ that any tool can write. Without that file the sidebar looks and works exactly l
 
 - `herdr-app check mods/grouped-spaces` passes, and `node --test` and `node scripts/lint.mjs` pass.
 - With no groups file, `main-grouped` looks and behaves like `main` (the render tests compare the
-  two element by element), apart from the `i` note.
+  two element by element), apart from the `i` note and when the order is saved.
 - With a groups file naming a main checkout folder, opening spaces on that checkout, a nested repo
   in it, a linked worktree of it, another project and a plain folder puts them in the order
   checkout, worktree, nested repo, other project, plain folder (`herdr-app ls`), and the sidebar

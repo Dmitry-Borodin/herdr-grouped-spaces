@@ -345,7 +345,7 @@ export default class Spaces extends View {
     for (const k of this.gitKnown) if (!(k in this.git)) this.gitKnown.delete(k);
     const sigs = signature(sp);
     // A paced order is sent again once the budget allows, also without a change.
-    if (this.held?.why === "pace" && now - this.sent[0] >= WINDOW) cx.notify();
+    if (this.held?.why === "pace" && this.sent.some((t) => !this.counts(t, now))) cx.notify();
     const ready = {};
     for (const m of machines()) ready[machineKey(m.name)] = m.layout === "ready";
     for (const m of Object.keys(this.groupFiles)) if (m && !(m in sigs)) delete this.groupFiles[m];
@@ -543,8 +543,26 @@ export default class Spaces extends View {
       const count = places.filter((k) => JSON.parse(k)[1] && !this.gitKnown.has(k)).length;
       if (count) return { why: "git", machine: m, count };
     }
-    this.sent = this.sent.filter((t) => now - t < WINDOW);
+    this.sent = this.sent.filter((t) => this.counts(t, now));
+    if (this.ordering?.at > now) this.ordering.at = now; // the retry delay too
     return this.sent.length >= SENDS ? { why: "pace" } : null;
+  }
+
+  // Whether a send at t still counts against the budget. Herdr's mods have no monotonic clock: a
+  // wall clock set back drops the sends "after" now, one set forward only shortens the window.
+  counts(t, now) {
+    return t <= now && now - t < WINDOW;
+  }
+
+  // grouped-spaces: a drop target only within the dragged space's machine, group and rank (main,
+  // repos, worktrees), the order grouping keeps, so a drop is never undone; and not while that
+  // machine is away. Checked again at the drop: a reread file may have moved either row.
+  canDrop(from, w) {
+    const source = spaces().find((s) => s.id === from);
+    return Boolean(source) && (source.machine ?? null) === (w.machine ?? null)
+      && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
+      && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
+      && isReady(w.machine);
   }
 
   orderingDue(now) {
@@ -742,13 +760,7 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
-        const source = spaces().find(s => s.id === this.pressed);
-        // grouped-spaces: a drop target only within the dragged space's group and rank (main,
-        // repos, worktrees), the order grouping keeps, so a drop is never undone
-        const over = source && (source.machine ?? null) === (w.machine ?? null)
-          && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
-          && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
-          && isReady(w.machine) ? w.id : null; // and not while its machine is away
+        const over = this.canDrop(this.pressed, w) ? w.id : null; // grouped-spaces: see canDrop
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
@@ -759,8 +771,7 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
-        // grouped-spaces: not sent to a machine that went away during the drag
-        if (from !== null && over === w.id && from !== w.id && isReady(w.machine)) {
+        if (from !== null && over === w.id && from !== w.id && this.canDrop(from, w)) { // grouped-spaces: again
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });

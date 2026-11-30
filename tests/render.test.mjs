@@ -403,40 +403,72 @@ const AWAY = READY.map((x) => (x.name === "cloud" ? { ...x, layout: "unavailable
 const AWAY_FILES = { [LOCAL_FILE]: groupsOf("a", "b"), [`cloud:${FILE}`]: groupsOf("r"), [`desk:${FILE}`]: groupsOf("x", "y") };
 const PAIR = [at(null, "main", { repo: "/main/.git" }), at(null, "tree", { repo: "/main/.git", linked: true })];
 
+// A space's current place as the mod sees it: its first tab's live terminal folder, else the
+// folder it was opened in (empty: its machine's home).
+function placeOf(s) {
+  const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+  return env.panes.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+// The shipped batch from `saved` to `target`: each row not yet in place moves to its index.
+function shippedBatch(saved, target) {
+  const now = [...saved], batch = [];
+  for (let i = 0; i < target.length; i++) {
+    const from = now.indexOf(target[i]);
+    if (from === i) continue;
+    batch.push({ id: target[i], index: i + 1 });
+    now.splice(i, 0, now.splice(from, 1)[0]);
+  }
+  return batch;
+}
+const live = (sent, now) => sent.filter((t) => t <= now && now - t < 60000);
+
 // One render, checking the order-saving invariants on whatever batch it sends: only while every
-// machine with a row is ready (I1) and git has answered for every row on a machine with a usable
-// file (I2); the batch takes the saved order to the whole drawn order (I3); at most 6 in any 60 s
-// (I4); charged exactly when sent (I6). env.runs then holds this render's runs only.
+// machine with a row is ready (I1) and git has answered for every row's current place on a
+// machine with a usable file (I2); the batch is exactly the shipped one from the saved order to
+// the whole target, which is what is drawn (I3); at most 6 in any 60 s (I4); charged exactly
+// when sent, and no charge that still counts is forgotten (I6). env.runs then holds this
+// render's runs only.
 const batchTimes = new WeakMap();
 function draw(view) {
   if (!batchTimes.has(view)) {
     batchTimes.set(view, []);
+    view.arranged = function (out) {
+      const rows = Grouped.prototype.arranged.call(this, out);
+      this.targetIds = rows.map((r) => r.w.id);
+      return rows;
+    };
     view.ordered = function () {
       const rows = Grouped.prototype.ordered.call(this);
       this.drawnIds = rows.map((r) => r.w.id);
       return rows;
     };
   }
-  const now = Date.now();
+  const start = Date.now();
   const saved = order();
   const sentBefore = [...view.sent];
   env.runs.length = 0;
   const tree = view.render();
+  const end = Date.now(); // the render's own clock reading lies between (tests without withClock)
   const batch = moves().map((r) => r[1]);
   const kept = batch.length ? view.sent.slice(0, -1) : view.sent;
-  assert.deepEqual(kept, sentBefore.slice(sentBefore.length - kept.length), "I6: the budget only forgets old sends");
+  assert.deepEqual(kept, sentBefore.slice(sentBefore.length - kept.length), "I6: the budget only forgets sends");
+  assert.deepEqual(live(kept, end), live(sentBefore, end), "I6: sends that still count are kept");
+  assert.deepEqual([...view.targetIds].sort(), [...saved].sort(), "the target holds exactly the spaces");
+  assert.deepEqual(view.targetIds.filter((id) => view.drawnIds.includes(id)), view.drawnIds, "the target is what is drawn");
   if (batch.length) {
-    assert.equal(view.sent.at(-1), now, "I6: a sent batch is charged");
+    const now = view.sent.at(-1);
+    assert.ok(now >= start && now <= end && view.sent.length === kept.length + 1, "I6: a sent batch is charged");
     for (const s of env.spaces) {
       assert.ok(env.machines.some((m) => (m.name ?? null) === (s.machine ?? null) && m.layout === "ready"), `I1: ${s.id}'s machine is ready`);
-      if (view.groupFiles[s.machine ?? ""]?.state?.status === "ok" && s.folder) assert.ok(view.gitKnown.has(keyOf(s)), `I2: git answered for ${s.id}`);
+      const at = placeOf(s);
+      if (view.groupFiles[s.machine ?? ""]?.state?.status === "ok" && at) {
+        assert.ok(view.gitKnown.has(JSON.stringify([s.machine ?? null, at])), `I2: git answered for ${s.id} at ${at}`);
+      }
     }
-    const after = [...saved];
-    for (const { id, index } of batch) after.splice(index - 1, 0, after.splice(after.indexOf(id), 1)[0]);
-    assert.deepEqual(after.filter((id) => view.drawnIds.includes(id)), view.drawnIds, "I3: the whole drawn order");
+    assert.deepEqual(batch, shippedBatch(saved, view.targetIds), "I3: the shipped batch to the whole drawn order");
     const times = batchTimes.get(view);
     times.push(now);
-    assert.ok(times.filter((t) => now - t < 60000).length <= 6, "I4: at most 6 batches a minute");
+    assert.ok(times.filter((t) => t <= now && now - t < 60000).length <= 6, "I4: at most 6 batches a minute");
   }
   return { tree, batch };
 }
@@ -509,6 +541,23 @@ test("matrix 3: nothing is saved anywhere while git has not answered for a space
   converge(view, "answered");
 });
 
+test("matrix 3b: git is waited for at a space's live terminal folder, also when it opened at home", async () => {
+  const spaces = [
+    { id: "b", folder: "/b", tabs: [{ id: "tb" }] },
+    { id: "a", folder: "/a", tabs: [{ id: "ta" }] },
+    { id: "h", folder: "", tabs: [{ id: "th" }] },
+  ];
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: groupsOf("a", "b") }, git: false });
+  env.panes = [{ tab: "ta", cwd: "/a/live" }, { tab: "th", cwd: "/h" }];
+  for (const s of spaces) learnGit(view, s); // where they were opened, not where they are
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], "no answer for /a/live or /h");
+  learnGit(view, { id: "a", folder: "/a/live" });
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], "no answer for /h");
+  learnGit(view, { id: "h", folder: "/h" });
+  converge(view, "answered where the terminals are");
+  assert.deepEqual(order(), ["a", "b", "h"]);
+});
+
 test("matrix 4: writes that never land cost at most 6 batches a minute; after an outage the order lands at once", () => withClock(async () => {
   const spaces = [at(null, "b"), at("cloud", "r"), at(null, "a")];
   const { view } = await mount(Grouped, spaces, { files: AWAY_FILES, machines: READY });
@@ -531,6 +580,44 @@ test("matrix 4: writes that never land cost at most 6 batches a minute; after an
   flush();
   assert.deepEqual(order(), ["a", "cloud/r", "b"]);
   for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, []);
+}));
+
+test("a paced order asks for a render once its oldest send stops counting; a clock set back frees the budget", () => withClock(async () => {
+  const spaces = [at(null, "b"), at(null, "a")];
+  for (const jump of ["expiry", "clock set back"]) {
+    const { view, cx } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+    while (view.sent.length < 6) { draw(view); clock.now += 1000; } // the core loses every write
+    for (let i = 0; i < 5; i++) { assert.deepEqual(draw(view).batch, []); clock.now += 1000; }
+    assert.equal(view.held?.why, "pace");
+    if (jump === "expiry") {
+      clock.now = view.sent[0] + 59999;
+      const before = cx.notified;
+      view.checkGroups(clock.now, env.spaces, cx);
+      assert.equal(cx.notified, before, "not yet");
+      clock.now += 1;
+      view.checkGroups(clock.now, env.spaces, cx);
+      assert.equal(cx.notified, before + 1, "a render at expiry");
+    } else {
+      clock.now -= 3600000;
+      const before = cx.notified;
+      view.checkGroups(clock.now, env.spaces, cx);
+      assert.equal(cx.notified, before + 1);
+    }
+    assert.ok(draw(view).batch.length, jump);
+    flush();
+    assert.deepEqual(order(), ["a", "b"], jump);
+  }
+}));
+
+test("a lost batch is retried after 1 s also when the clock was set back", () => withClock(async () => {
+  const { view } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  assert.ok(draw(view).batch.length); // lost
+  clock.now -= 3600000;
+  draw(view);
+  clock.now += 1100;
+  assert.ok(draw(view).batch.length, "retried");
+  flush();
+  assert.deepEqual(order(), ["a", "b"]);
 }));
 
 test("matrix 5: a reverted order is sent again after 1 s; away and back again and again stays within the budget", () => withClock(async () => {
@@ -588,17 +675,35 @@ test("matrix 7: drags: none on a machine that is away; a local drop while anothe
   {
     const spaces = [{ id: "b", folder: "/g/b" }, at("cloud", "r"), { id: "a", folder: "/g/a" }];
     const { view, cx } = await mount(Grouped, spaces, { files: one, machines: AWAY });
+    const sent = [...view.sent];
     const target = drop(view, cx, "a", "b");
     handlers(target).on_mouse_up({}, cx);
     assert.deepEqual(moves().map((r) => r[1]), [{ id: "a", index: 1 }], "a local drop while cloud is away");
+    assert.deepEqual(view.sent, sent, "a drop is not charged");
+  }
+  {
+    // The file is read again during the drag and puts a and b in different groups.
+    const spaces = [{ id: "b", folder: "/g/b" }, { id: "a", folder: "/g/a" }];
+    const { view, cx, settle } = await mount(Grouped, spaces, { files: { ...one } });
+    drop(view, cx, "a", "b");
+    assert.equal(view.over, "b");
+    env.files[LOCAL_FILE] = JSON.stringify({ schema: 1, groups: [{ id: "ga", folders: ["/g/a"] }, { id: "gb", folders: ["/g/b"] }] });
+    view.readGroups("", Date.now(), cx);
+    await settle();
+    const target = findById(view.render(), "space-b");
+    env.runs.length = 0;
+    handlers(target).on_mouse_up({}, cx);
+    assert.equal(moveCount(), 0, "the drop is checked again at release");
   }
   {
     const spaces = [{ id: "b", folder: "/g/b" }, { id: "c", folder: "/g/c" }, { id: "a", folder: "/g/a" }];
     const { view, cx, learn } = await mount(Grouped, spaces, { files: one, machines: READY, git: false });
     learn([spaces[0], spaces[2]]); // c's git is pending
+    const sent = [...view.sent];
     const target = drop(view, cx, "a", "b");
     handlers(target).on_mouse_up({}, cx);
     assert.deepEqual(moves().map((r) => r[1]), [{ id: "a", index: 1 }], "a drop while git is pending");
+    assert.deepEqual(view.sent, sent, "a drop is not charged");
   }
 });
 
