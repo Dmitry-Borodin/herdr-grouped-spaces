@@ -15,16 +15,14 @@ import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, set
 // grouped-spaces: the groups file is read, never written; grouping.js has no imports.
 import { readTextFile, home } from "herdr";
 import { FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js";
-// Group order batches (space.move) a machine may send until its inputs change: a stop for two
-// screens that disagree (an old groups file on one of them).
-const MAX_BATCHES = 3;
-// Repeats of a batch before it lands (the shipped retry of a lost write), per input change.
-const MAX_RETRIES = 5;
-// Past either limit, one send a minute: a lasting disagreement stays cheap, an outage heals.
-const BACKOFF = 60000;
-// Sends a minute apart before a machine stops sending until its inputs change or it reconnects.
-const MAX_ROUNDS = 5;
+// Automatic order batches (space.move) a screen sends in any WINDOW ms: two screens that disagree
+// or writes that keep failing cost at most this much.
+const SENDS = 6;
+const WINDOW = 60000;
 const READ_TIMEOUT = 30000; // ms after which a groups file read that never settled is given up
+
+// grouped-spaces: whether a machine (a machineKey or a name) is connected and its layout ready.
+const isReady = (machine) => machines().some((x) => machineKey(x.name) === machineKey(machine) && x.layout === "ready");
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -130,6 +128,7 @@ export default class Spaces extends View {
 
   checkNew(cx) {
     const now = Date.now();
+    this.rewind(now); // grouped-spaces: a clock set back shifts stored times before any is written
     const sp = spaces();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes());
@@ -264,7 +263,9 @@ export default class Spaces extends View {
   // One place's git: branch, ahead/behind, its repo.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
-    this.checked[key] = Date.now();
+    const now = Date.now(); // grouped-spaces: a clock set back shifts stored times before this one
+    this.rewind(now);
+    this.checked[key] = now;
     this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
@@ -278,7 +279,7 @@ export default class Spaces extends View {
         if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
           this.unsure.add(key);
           this.git[key] ??= null;
-        } else { this.git[key] = null; this.gitKnown?.add(key); } // grouped-spaces: git's own "no" is an answer
+        } else this.git[key] = null;
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
@@ -291,7 +292,6 @@ export default class Spaces extends View {
       const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
       const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
-      this.gitKnown?.add(key); // grouped-spaces: a real answer
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
@@ -325,28 +325,25 @@ export default class Spaces extends View {
   // grouped-spaces: project groups from each machine's groups file (see grouping.js and
   // docs/groups-file.md). Everything from here to the next shipped method is this mod's.
   initGroups(cx) {
-    this.groupFiles = {}; // machineKey -> { state, sig, readAt, wanted, ready, reading }
-    this.groupOf = {}; // space -> { key, title, color, rank } at the last ordered()
-    // Places git really answered for (an answer, or git's own "not a repo"); a failure or a
-    // check in flight stores null in this.git but is not an answer.
-    this.gitKnown = new Set();
+    this.groupFiles = {}; // machineKey -> { state, error, sig, readAt, wanted, ready, reading }
+    this.groupOf = {}; // space -> { key, title, color, rank } at the last rowsFor()
+    this.drawn = new Map(); // space -> its row ({ w, g, tree }) at the last rowsFor()
     this.lastGit = {}; // space -> its git info at the last place that had a real answer
-    this.groupRun = {}; // machineKey -> { inputs, batches, retries, rounds, landed, capped, unsaved, ... }
-    this.groupDrawn = null; // the rows ordered() draws when they differ from what it persists
+    this.sent = []; // when the last automatic batches went out, at most SENDS within WINDOW
+    this.held = null; // why the last render saved no order: { why: "away" | "git" | "pace", machine, count }
+    this.heldSince = null;
     try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
-    this.checkGroups(Date.now(), spaces(), cx);
+    const now = Date.now();
+    this.rewind(now); // the clock's baseline, before the first read is stamped
+    this.checkGroups(now, spaces(), cx);
   }
 
   // Read a machine's file again when its spaces or their folders change (at most every 5 s),
   // when its layout becomes ready, and every minute while the window is in front.
   checkGroups(now, sp, cx) {
-    // Answers for places the shipped due() forgot are gone with them.
-    for (const k of this.gitKnown) if (!(k in this.git)) this.gitKnown.delete(k);
     const sigs = signature(sp);
-    // A batch has landed once this screen sees its order, also between renders.
-    for (const [m, run] of Object.entries(this.groupRun)) {
-      if (!run.landed && sp.filter((s) => machineKey(s.machine) === m).map((s) => s.id).join("\n") === run.wanted) run.landed = true;
-    }
+    // A paced order is sent again once the budget allows, also without a change.
+    if (this.held?.why === "pace" && this.sent.some((t) => now - t >= WINDOW)) cx.notify();
     const ready = {};
     for (const m of machines()) ready[machineKey(m.name)] = m.layout === "ready";
     for (const m of Object.keys(this.groupFiles)) if (m && !(m in sigs)) delete this.groupFiles[m];
@@ -367,42 +364,43 @@ export default class Spaces extends View {
     const read = (f.read ?? 0) + 1;
     Object.assign(f, { reading: true, wanted: false, readAt: now, read });
     cx.spawn(async (cx) => {
-      let state = null;
+      let state = null, error = null;
       try {
         // A remote read starts in that machine's home, which does not expand "~".
         const text = m ? await readTextFile(FILE, { on: m }) : await readTextFile(`${home().replace(/\/+$/, "")}/${FILE}`);
         state = parseGroups(text);
-        f.text = text;
-      } catch {
-        // Unreachable, or over the 1 MiB read limit: keep the last good state.
+      } catch (e) {
+        // Unreadable (over 1 MiB, not UTF-8, no access) or unreachable: keep the last good state.
+        error = String(e?.message ?? e);
       }
       if (f.read !== read) return; // given up on (READ_TIMEOUT); a newer read owns the state
+      f.error = error;
       if (state) f.state = state;
       f.reading = false;
       cx.notify();
     });
   }
 
-  // The git info ordered() uses for a space: its place's answer; on a machine with a usable groups
-  // file, while its current place has no real answer yet (a cd, a check in flight or failing),
-  // the last real answer it had, so nothing on screen changes until git has spoken.
-  gitFor(w, ps) {
-    const key = where(w, ps);
-    this.lastGit ??= {};
-    if (this.gitKnown?.has(key)) return (this.lastGit[w.id] = this.git[key] ?? null);
-    if (this.groupFiles?.[machineKey(w.machine)]?.state?.status === "ok" && w.id in this.lastGit) return this.lastGit[w.id];
-    return this.git[key] ?? null;
+  // Whether git has answered for a place: every finished check stores its key in this.git, also a
+  // failed one (null); a first check in flight stores nothing.
+  known(key) {
+    return Object.hasOwn(this.git, key);
   }
 
-  // The rows in group order. What is drawn is always the arrangement; what is persisted (the
-  // rows returned, which the shipped batch below writes with space.move) is the arrangement only
-  // for a settled machine: its file is usable and git really answered for every space's current
-  // place. Any other machine with a usable file keeps its current order (r.i), so a screen that
-  // does not know yet never moves anything. Machines without a usable file are the shipped sidebar.
-  arranged(out, ps) {
+  // The git info ordered() uses for a space: its place's answer; on a machine with a usable groups
+  // file, while its current place has no answer yet (a cd, a first check in flight), the last
+  // answer it had, so nothing on screen changes until git has spoken.
+  gitFor(w, ps) {
+    const key = where(w, ps);
+    if (this.known(key)) return (this.lastGit[w.id] = this.git[key]);
+    if (this.groupFiles[machineKey(w.machine)]?.state?.status === "ok" && w.id in this.lastGit) return this.lastGit[w.id];
+    return null;
+  }
+
+  // The rows in group order, drawn and (unless hold() says not now) saved by the shipped batch in
+  // ordered(). Machines without a usable file are the shipped sidebar.
+  arranged(out) {
     this.groupOf = {};
-    this.groupDrawn = null;
-    this.groupHeld = null;
     for (const id of Object.keys(this.lastGit ?? {})) if (!out.some((r) => r.w.id === id)) delete this.lastGit[id];
     const states = {};
     for (const [m, f] of Object.entries(this.groupFiles ?? {})) states[m] = f.state;
@@ -416,87 +414,11 @@ export default class Spaces extends View {
       const byId = new Map(out.map((r) => [r.w.id, r]));
       const drawn = order.map((id) => byId.get(id));
       if (drawn.length !== out.length || drawn.some((r) => !r)) return out;
-      const now = Date.now();
-      const held = new Set();
-      const waiting = new Set(); // held because git has not answered: no drag there
-      const machinesOf = new Set(out.map((r) => machineKey(r.w.machine)));
-      for (const [m, run] of Object.entries(this.groupRun)) if (!machinesOf.has(m)) delete this.groupRun[m];
-      for (const m of machinesOf) {
-        if (states[m]?.status !== "ok") continue;
-        const mine = out.filter((r) => machineKey(r.w.machine) === m);
-        const places = mine.map((r) => where(r.w, ps));
-        // An empty place (a space at its machine's home) is never asked about: nothing to wait for.
-        const answered = (k) => !JSON.parse(k)[1] || this.gitKnown.has(k);
-        const settled = places.every(answered);
-        // Inputs: the file, the spaces and folders, and what git said that grouping uses (repo,
-        // worktree or not); not the order, and not branch or ahead/behind, which change often.
-        const inputs = JSON.stringify([
-          this.groupFiles[m].text ?? null,
-          mine.map((r) => [r.w.id, r.w.folder ?? ""]).sort(),
-          places.map((k) => [k, this.gitKnown.has(k) ? [this.git[k]?.repo ?? null, Boolean(this.git[k]?.linked)] : "?"])
-            .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
-        ]);
-        const run = this.groupRun[m] ??= { inputs: null, batches: 0, retries: 0, landed: true, since: now };
-        if (run.inputs !== inputs) {
-          Object.assign(run, { inputs, batches: 0, retries: 0, rounds: 0, landed: true, sentKey: null, sentAt: null, capped: false, unsaved: false, agreed: null });
-        }
-        if (settled) run.since = now;
-        run.waiting = settled ? 0 : places.filter((k) => !answered(k)).length;
-        const current = [...mine].sort((a, b) => a.i - b.i).map((r) => r.w.id);
-        const wanted = drawn.filter((r) => machineKey(r.w.machine) === m).map((r) => r.w.id);
-        const moves = current.some((id, k) => id !== wanted[k]);
-        // A new batch is one after the last one landed (this screen saw its order); until then
-        // the shipped batch retries a write that may have been lost. A retry counts only when the
-        // shipped batch really sends again: the machine is ready and the order changed, or its
-        // own retry is due (orderingDue). Past MAX_BATCHES or MAX_RETRIES, one send per BACKOFF,
-        // and none after MAX_ROUNDS of those; the machine becoming ready again restarts the
-        // retries and the rounds. `capped` steers the sends; `unsaved` keeps the note up from the
-        // first held send until the order lands or the inputs change, also across a backoff send.
-        const key = JSON.stringify([current, wanted]);
-        const ready = machines().some((x) => machineKey(x.name) === m && x.layout === "ready");
-        if (ready && run.ready === false) Object.assign(run, { retries: 0, rounds: 0 });
-        run.ready = ready;
-        const send = (counter, limit) => {
-          const backoff = run[counter] >= limit;
-          if (backoff && (run.rounds >= MAX_ROUNDS || now - (run.sentAt ?? -Infinity) < BACKOFF)) {
-            Object.assign(run, { capped: true, unsaved: true });
-            return held.add(m);
-          }
-          run.capped = false;
-          if (backoff) run.rounds++;
-          Object.assign(run, { [counter]: run[counter] + 1, sentKey: key, sentAt: now });
-        };
-        if (moves) run.agreed = null;
-        if (!settled) held.add(m);
-        else if (!moves) {
-          Object.assign(run, { landed: true, capped: false, unsaved: false });
-          // An order that held for a BACKOFF is an agreement: a later disagreement with the same
-          // inputs starts with fresh batches and rounds. Not sooner: two screens that disagree
-          // each see their own order land for a moment, and must not reset each other's limits.
-          run.agreed ??= now;
-          if (now - run.agreed >= BACKOFF) Object.assign(run, { batches: 0, retries: 0, rounds: 0 });
-        } else if (run.landed) {
-          send("batches", MAX_BATCHES);
-          if (!held.has(m)) Object.assign(run, { landed: false, wanted: wanted.join("\n") });
-        } else if (run.capped) {
-          // Held: the shipped batch has nothing to retry; this sends once the backoff is over.
-          if (ready) send("retries", MAX_RETRIES);
-          else held.add(m);
-        } else if (ready && (run.sentKey !== key || this.orderingDue(now))) send("retries", MAX_RETRIES);
-        if (!settled) waiting.add(m);
-      }
       this.groupOf = groupOf;
-      this.groupHeld = waiting;
-      if (!held.size) return drawn;
-      // Held machines' rows refill their own places in their current order: no moves for them.
-      const queue = {};
-      for (const m of held) queue[m] = drawn.filter((r) => machineKey(r.w.machine) === m).sort((a, b) => a.i - b.i);
-      this.groupDrawn = drawn;
-      return drawn.map((r) => (held.has(machineKey(r.w.machine)) ? queue[machineKey(r.w.machine)].shift() : r));
+      return drawn;
     } catch (e) {
       console.log(`grouped-spaces: ${e?.message ?? e}`);
       this.groupOf = {};
-      this.groupDrawn = null;
       return out;
     }
   }
@@ -564,34 +486,35 @@ export default class Spaces extends View {
       .when(folded, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(members.length))));
   }
 
-  // One dim note beside the header's +: why no groups show. Missing files only matter when no
-  // machine has a usable one.
+  // One dim note beside the header's +: why groups do not show or not all of them. Missing files
+  // only matter when no machine has one.
   groupsNote(t) {
-    const files = Object.entries(this.groupFiles ?? {}).filter(([, f]) => f.state);
+    const files = Object.entries(this.groupFiles ?? {}).filter(([, f]) => f.state || f.error);
     if (!files.length) return null;
     const name = (m) => m || "This computer";
-    const bad = files.filter(([, f]) => f.state.status === "invalid" || f.state.status === "unsupported");
-    // A machine whose git has not answered for a space for a minute shows its groups but saves
-    // no order (so the numbered shortcuts may not follow the sidebar there).
-    const now = Date.now();
-    const usable = (m) => this.groupFiles[m]?.state?.status === "ok";
-    const stuck = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.waiting > 0 && now - run.since > 60000 && usable(m));
-    const capped = Object.entries(this.groupRun ?? {}).filter(([m, run]) => run.unsaved && !run.waiting && usable(m));
-    const newer = files.filter(([, f]) => f.state.status === "ok" && f.state.notice); // grouped-spaces: a compatible newer schema
+    const list = (problems) => {
+      const shown = problems.slice(0, 12);
+      if (problems.length > shown.length) shown.push(`and ${problems.length - shown.length} more`);
+      return shown.join("\n");
+    };
+    // An order not saved for a minute, or held by the budget (shown with a usable file only).
+    const usable = Object.values(this.groupFiles).some((f) => f.state?.status === "ok");
+    const held = usable && this.held && (this.held.why === "pace" || Date.now() - this.heldSince > 60000) ? this.held : null;
+    // Read errors only of a machine that is there: one that is away says so in its own header.
+    const unreadable = files.filter(([, f]) => f.error && f.ready);
+    const bad = files.filter(([, f]) => f.state?.status === "invalid");
+    const skipped = files.filter(([, f]) => f.state?.status === "ok" && f.state.problems?.length);
     let text;
-    if (bad.length || stuck.length || capped.length || newer.length) {
+    if (held || unreadable.length || bad.length || skipped.length) {
       text = [
-        ...stuck.map(([m, run]) => `${name(m)}: groups are shown but their order is not saved: git has not answered for ${run.waiting} space(s).`),
-        ...capped.map(([m, run]) => `${name(m)}: order not saved: another screen disagrees or writes fail.${
-          run.rounds >= MAX_ROUNDS && run.capped ? " Stopped trying until the file, the spaces or the connection change." : ""}`),
-        ...bad.map(([m, f]) => {
-        const shown = f.state.problems.slice(0, 12);
-        if (f.state.problems.length > shown.length) shown.push(`and ${f.state.problems.length - shown.length} more`);
-        const what = f.state.status === "unsupported" ? "uses an unsupported schema" : "is not used";
-        return `${name(m)}: ~/${FILE} ${what}:\n${shown.join("\n")}`;
-      }),
-        ...newer.map(([m, f]) => `${name(m)}: ~/${FILE} is ${f.state.notice}.`)].join("\n\n");
-    } else if (files.every(([, f]) => f.state.status === "missing")) {
+        ...(held?.why === "git" ? [`${name(held.machine)}: groups are shown but their order is not saved: git has not answered for ${held.count} space(s).`] : []),
+        ...(held?.why === "away" ? [`Order not saved while ${name(held.machine)} is away.`] : []),
+        ...(held?.why === "pace" ? ["Order not saved: another screen disagrees or writes fail."] : []),
+        ...unreadable.map(([m, f]) => `${name(m)}: ~/${FILE} could not be read${f.state ? "; showing the last groups read" : ""}:\n${f.error}`),
+        ...bad.map(([m, f]) => `${name(m)}: ~/${FILE} is not used:\n${list(f.state.problems)}`),
+        ...skipped.map(([m, f]) => `${name(m)}: ~/${FILE}: some groups are not shown:\n${list(f.state.problems)}`),
+      ].join("\n\n");
+    } else if (files.some(([, f]) => f.state) && files.every(([, f]) => !f.state || f.state.status === "missing")) {
       text = `No groups file. Spaces are grouped by ~/${FILE} on their machine.`;
     } else return null;
     // Fills the gap so the mark sits just left of the +; a drawn "i", since fonts may lack "ⓘ".
@@ -605,6 +528,56 @@ export default class Spaces extends View {
     openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
   }
 
+  // grouped-spaces: why no automatic order is sent now, or null. Not while a machine with a row is
+  // away (the batch moves rows by their place among all rows, so any machine's order can move
+  // its rows), nor while git has not answered for a space on a machine with a usable file, nor
+  // past SENDS batches in WINDOW.
+  hold(out, ps, now) {
+    const ms = [...new Set(out.map((r) => machineKey(r.w.machine)))];
+    const away = ms.find((m) => !isReady(m));
+    if (away !== undefined) return { why: "away", machine: away };
+    for (const m of ms) {
+      if (this.groupFiles[m]?.state?.status !== "ok") continue;
+      const places = out.filter((r) => machineKey(r.w.machine) === m).map((r) => where(r.w, ps));
+      // An empty place (a space at its machine's home) is never asked about: nothing to wait for.
+      const count = places.filter((k) => JSON.parse(k)[1] && !this.known(k)).length;
+      if (count) return { why: "git", machine: m, count };
+    }
+    this.sent = this.sent.filter((t) => now - t < WINDOW);
+    return this.sent.length >= SENDS ? { why: "pace" } : null;
+  }
+
+  // Herdr's mods have no monotonic clock. A wall clock set back (below the last reading) moves every
+  // stored time back with it, so the budget, delays and polls keep their length; one set forward
+  // only shortens them. Returns the shift.
+  rewind(now) {
+    const shift = (this.lastNow ?? now) - now;
+    this.lastNow = now;
+    if (!(shift > 0)) return 0;
+    this.sent = this.sent.map((t) => t - shift);
+    if (this.heldSince !== null) this.heldSince -= shift;
+    if (this.ordering) this.ordering.at -= shift;
+    for (const f of Object.values(this.groupFiles)) f.readAt -= shift; // polling and READ_TIMEOUT
+    for (const k of Object.keys(this.checked)) this.checked[k] -= shift; // the git FALLBACK
+    for (const id of Object.keys(this.born)) this.born[id] -= shift; // a new row's 1.5 s
+    return shift;
+  }
+
+  // grouped-spaces: a drop target only among the dragged space's siblings (both top-level, or both
+  // worktrees under one checkout) of its machine, group and rank (main, repos, worktrees), the
+  // order nesting and grouping keep, so a drop is never undone; and not while that machine is
+  // away. Against the rows last drawn; `fresh`: at the drop, as they would be drawn now.
+  canDrop(from, w, fresh) {
+    if (fresh) this.rowsFor(spaces(), panes());
+    const source = this.drawn.get(from), target = this.drawn.get(w.id);
+    const parent = (r) => (r.tree ? r.g.repo : null);
+    return Boolean(source && target) && (source.w.machine ?? null) === (target.w.machine ?? null)
+      && parent(source) === parent(target)
+      && this.groupOf[from]?.key === this.groupOf[w.id]?.key
+      && this.groupOf[from]?.rank === this.groupOf[w.id]?.rank
+      && isReady(target.w.machine);
+  }
+
   orderingDue(now) {
     return this.ordering && now - this.ordering.at >= 1000
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
@@ -613,8 +586,41 @@ export default class Spaces extends View {
   // Spaces in order, each worktree space moved under its main checkout's.
   ordered() {
     const sp = spaces(), ps = panes();
-    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
+    const now = Date.now(); // grouped-spaces: a clock set back shifts stored times before any is written
+    this.rewind(now);
+    const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || now - (this.born[w.id] ??= now) > 1500; // grouped-spaces: one clock reading
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
+    const out = this.rowsFor(sp, ps); // grouped-spaces: group order, persisted below
+    // Simulate the batch so later indexes include earlier moves. An attempted
+    // write can lose a sync conflict: allow the echo to settle before retrying.
+    const order = sp.map(w => w.id);
+    const target = out.map(r => r.w.id);
+    const key = JSON.stringify([order, target, machines()]);
+    if (order.every((id, i) => id === target[i])) {
+      this.ordering = null;
+      this.held = null; // grouped-spaces:
+    } else if ((this.held = this.hold(out, ps, now))) {
+      this.ordering = null; // grouped-spaces: not now; sent once nothing holds it
+    } else if (this.ordering?.key !== key || this.orderingDue(now)) {
+      this.sent.push(now); // grouped-spaces: charged where it is sent
+      const moved = new Set();
+      this.ordering = { key, at: now, machines: [] }; // grouped-spaces: one clock reading
+      for (let i = 0; i < out.length; i++) {
+        const from = order.indexOf(out[i].w.id);
+        if (from === i) continue;
+        run("space.move", { id: out[i].w.id, index: i + 1 });
+        moved.add(out[i].w.machine ?? null);
+        order.splice(i, 0, order.splice(from, 1)[0]);
+      }
+      this.ordering.machines = [...moved];
+    }
+    this.heldSince = this.held ? (this.heldSince ?? now) : null; // grouped-spaces:
+    return out.filter(r => this.shown.has(r.w.id));
+  }
+
+  // grouped-spaces: the rows as the sidebar draws them from the current inputs: each worktree space
+  // under its main checkout's, then group order. ordered() draws and saves them; a drop checks them.
+  rowsFor(sp, ps) {
     const list = sp.map((w, i) => ({ w, i, g: this.gitFor(w, ps) })); // grouped-spaces: last real answer while one is pending
     const mains = new Set(list.filter((r) => r.g && !r.g.linked).map((r) => r.g.repo));
     const nested = (r) => r.g?.linked && mains.has(r.g.repo);
@@ -628,27 +634,8 @@ export default class Spaces extends View {
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
-    out.splice(0, out.length, ...this.arranged(out, ps)); // grouped-spaces: group order, persisted below
-    // Simulate the batch so later indexes include earlier moves. An attempted
-    // write can lose a sync conflict: allow the echo to settle before retrying.
-    const order = sp.map(w => w.id);
-    const target = out.map(r => r.w.id);
-    const key = JSON.stringify([order, target, machines()]);
-    if (order.every((id, i) => id === target[i])) {
-      this.ordering = null;
-    } else if (this.ordering?.key !== key || this.orderingDue(Date.now())) {
-      const moved = new Set();
-      this.ordering = { key, at: Date.now(), machines: [] };
-      for (let i = 0; i < out.length; i++) {
-        const from = order.indexOf(out[i].w.id);
-        if (from === i) continue;
-        run("space.move", { id: out[i].w.id, index: i + 1 });
-        moved.add(out[i].w.machine ?? null);
-        order.splice(i, 0, order.splice(from, 1)[0]);
-      }
-      this.ordering.machines = [...moved];
-    }
-    return (this.groupDrawn ?? out).filter(r => this.shown.has(r.w.id)); // grouped-spaces: drawn, not only persisted
+    this.drawn = new Map(out.map((r) => [r.w.id, r])); // grouped-spaces:
+    return this.arranged(out);
   }
 
   // The rows, under a header per machine once one isn't this computer.
@@ -794,13 +781,7 @@ export default class Spaces extends View {
         this.over = w.id;
       })
       .on_mouse_move((_e, cx) => {
-        const source = spaces().find(s => s.id === this.pressed);
-        // grouped-spaces: a drop target only within the dragged space's group and rank (main,
-        // repos, worktrees), the order grouping keeps, so a drop is never undone
-        const over = source && (source.machine ?? null) === (w.machine ?? null)
-          && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
-          && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
-          && !this.groupHeld?.has(machineKey(w.machine)) ? w.id : null; // and not while its order is not saved
+        const over = this.canDrop(this.pressed, w) ? w.id : null; // grouped-spaces: see canDrop
         if (this.pressed !== null && this.over !== over) {
           this.over = over;
           cx.notify();
@@ -811,7 +792,7 @@ export default class Spaces extends View {
         const over = this.over;
         this.pressed = null;
         this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
+        if (from !== null && over === w.id && from !== w.id && this.canDrop(from, w, true)) { // grouped-spaces: again, as drawn now
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
         } else if (from === w.id) run("space.select", { id: w.id });

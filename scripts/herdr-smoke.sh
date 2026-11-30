@@ -10,7 +10,7 @@
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
 # the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
 # headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
-# On Windows the groups file lists space ids: its folders are POSIX paths (docs/groups-file.md).
+# On Windows the groups file names the same folders in their Windows form.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
 #                                      and logs (default: .build/herdr-smoke)
@@ -68,13 +68,21 @@ cleanup() {
 trap cleanup EXIT
 private_dir "$sandbox/run"
 
-# Personal mods and layouts go in before the first start, as a person would install them.
+# Personal mods and layouts go in before the first start, as a person would install them: with
+# install.sh, which must first refuse a main-grouped layout from elsewhere and change nothing.
 shopt -s nullglob
 mkdir -p "$HERDR_APP_HOME/mods" "$HERDR_APP_HOME/layouts"
 mods=("$ROOT"/mods/*/)
 layouts=("$ROOT"/layouts/*.json)
-for dir in "${mods[@]}"; do cp -R -- "${dir%/}" "$HERDR_APP_HOME/mods/"; done
-for file in "${layouts[@]}"; do cp -- "$file" "$HERDR_APP_HOME/layouts/"; done
+printf '{}\n' >"$HERDR_APP_HOME/layouts/main-grouped.json"
+if "$ROOT/install.sh" --no-switch >"$out/install-refused.log" 2>&1; then
+  cat "$out/install-refused.log" >&2
+  die 'install.sh replaced a main-grouped layout from elsewhere'
+fi
+[ ! -e "$HERDR_APP_HOME/mods/grouped-spaces" ] || die 'install.sh refused but still installed the mod'
+rm -- "$HERDR_APP_HOME/layouts/main-grouped.json"
+"$ROOT/install.sh" --no-switch >"$out/install.log" 2>&1 || { cat "$out/install.log" >&2; die 'install.sh failed'; }
+cmp -s "$ROOT/layouts/main-grouped.json" "$HERDR_APP_HOME/layouts/main-grouped.json" || die 'install.sh did not install the layout'
 # A neutral shell prompt for the screenshots and preview.png: no user or host name of the machine
 # that runs this. Bash reads ~/.bashrc after the system file, and ~/.bash_profile as a login shell.
 # Not on Windows, where terminals run PowerShell and /bin/bash is no Windows path.
@@ -216,26 +224,16 @@ fi
 if [ -d "$grouped_mod" ]; then
   group 'Grouped Spaces with a groups file'
   mkdir -p "$HOME/.config/herdr-grouped-spaces"
-  if [ "$os" = Windows ]; then
-    # Folders are POSIX paths in the groups file and cannot match C:\ folders: list space ids.
-    # Without a main checkout, the group keeps the previous order of its repos (private first).
-    ids="$(with_timeout 20 "$app" ls | jq -c '[.spaces[] | {(.name): .id}] | add')"
-    jq -n --argjson ids "$ids" --arg acme "$acme_color" --arg website "$website_color" '{
-      schema: 1, generator: "herdr-smoke",
-      groups: [
-        {id: "acme", title: "Acme", color: $acme, spaces: [$ids.acme, $ids["feature-x"], $ids.private]},
-        {id: "website", title: "Website", color: $website, spaces: [$ids.website, $ids.redesign]}
-      ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
-    expected='private acme feature-x website redesign notes'
-  else
-    jq -n --arg work "$work" --arg acme "$acme_color" --arg website "$website_color" '{
-      schema: 1, generator: "herdr-smoke",
-      groups: [
-        {id: "acme", title: "Acme", color: $acme, main: "\($work)/acme/src", folders: ["\($work)/acme"]},
-        {id: "website", title: "Website", color: $website, folders: ["\($work)/website", "\($work)/website-redesign"]}
-      ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
-    expected='acme feature-x private website redesign notes'
-  fi
+  # Paths as Herdr reports them: the Windows form on Windows (native_path).
+  jq -n --arg acme_main "$(native_path "$work/acme/src")" --arg acme_dir "$(native_path "$work/acme")" \
+    --arg website "$(native_path "$work/website")" --arg redesign "$(native_path "$work/website-redesign")" \
+    --arg acme "$acme_color" --arg website_color "$website_color" '{
+    schema: 1,
+    groups: [
+      {id: "acme", title: "Acme", color: $acme, main: $acme_main, folders: [$acme_dir], "x-herdr-smoke": {}},
+      {id: "website", title: "Website", color: $website_color, folders: [$website, $redesign], "x-herdr-smoke": {}}
+    ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
+  expected='acme feature-x private website redesign notes'
   cp -- "$HOME/.config/herdr-grouped-spaces/groups.json" "$out/groups.json"
   # A layout switch starts its mods fresh, so the file is read at once.
   do_cmd layout.switch '{"name":"main"}' >/dev/null

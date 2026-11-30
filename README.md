@@ -12,18 +12,18 @@ Status: first version (schema 1 of the groups file), tested against the Herdr re
 
 `grouped-spaces` replaces Herdr's shipped `spaces` sidebar. On a machine that has a groups file,
 the sidebar shows one foldable group per project. A group holds the project's main checkout, its
-nested repos (for example a space named `Subyard/private`) and its worktrees. Worktrees stay nested
+nested repos (for example a space named `acme/private`) and its worktrees. Worktrees stay nested
 under their repo, as in the shipped sidebar.
 
 ```
 Shipped spaces sidebar            Grouped Spaces
 
 this-machine                      this-machine
-  Subyard                           v Subyard
-    feature-x       (worktree)          Subyard
-  Subyard/private                         feature-x   (worktree)
-  website                               Subyard/private
-  notes                             > website           (folded)
+  acme                              v Acme
+    feature-x       (worktree)          acme
+  acme/private                            feature-x   (worktree)
+  website                               acme/private
+  notes                             > Website           (folded)
                                       notes             (not in any group)
 ```
 
@@ -51,6 +51,9 @@ The repository is a Herdr layout share: `layouts/main-grouped.json` (Herdr's `ma
 spaces block shows `grouped-spaces`) and `mods/grouped-spaces/`. The mod needs this layout:
 shipped layouts are read-only, so installing the mod alone changes nothing.
 
+With your own layout instead: copy `mods/grouped-spaces/` into Herdr's `mods/` and, in your
+layout, set `content.mod` of the block that shows `spaces` to `grouped-spaces`.
+
 ### With the Herdr agent
 
 In a terminal inside Herdr, ask your coding agent:
@@ -59,7 +62,7 @@ In a terminal inside Herdr, ask your coding agent:
 Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmitry-Borodin/herdr-grouped-spaces
 ```
 
-(`herdr.dev/layouts/Dmitry-Borodin/herdr-grouped-spaces` once the gallery lists it.) Herdr's guide has
+(The gallery link `herdr.dev/layouts/Dmitry-Borodin/herdr-grouped-spaces` works too.) Herdr's guide has
 the agent read the files, report what the mod accesses, copy them without overwriting existing
 names, run `herdr-app check` and switch to the layout.
 
@@ -102,7 +105,6 @@ are in [docs/groups-file.md](docs/groups-file.md), with a [JSON Schema](docs/gro
 ```json
 {
   "schema": 1,
-  "generator": "any-tool",
   "groups": [
     { "id": "acme", "title": "Acme", "color": "ansi4",
       "main": "/srv/work/acme/src",
@@ -116,23 +118,27 @@ The mod is installed only on the desktop; a remote machine needs just the file. 
 agent write it, ask it in a terminal on the machine that owns the spaces, saying how to group:
 
 ```
-Read https://github.com/Dmitry-Borodin/herdr-grouped-spaces/blob/master/docs/groups-file.md, then update
-the groups file on this machine: one group per project folder under /srv/work.
+Read https://raw.githubusercontent.com/Dmitry-Borodin/herdr-grouped-spaces/master/docs/groups-file.md,
+then update the groups file on this machine: one group per project folder under /srv/work.
+Keep the other groups.
 ```
+
+A tool or script that updates the file again and again follows the rules for
+[several writers](docs/groups-file.md#several-writers).
 
 [Subyard](https://github.com/subyard/subyard) is one tool that
 writes the file for the projects it manages; it is not required.
 
 ## Fallback and troubleshooting
 
-A machine whose file is missing, invalid or unsupported gets the shipped flat sidebar, and a dim
-`i` beside the header's `+` says why ([errors](docs/groups-file.md#errors)).
+A machine whose file is missing or unusable gets the shipped flat sidebar, and a dim `i` beside
+the header's `+` says why ([errors](docs/groups-file.md#errors)).
 
 | Symptom | Check |
 |---|---|
-| Sidebar is flat, no note | The layout in use is not `main-grouped` (`herdr-app status`), or another machine has a usable file. |
-| Sidebar is flat, with a note | No file, an invalid file or an unsupported schema; hover the note for the reason. |
-| Grouped, with a note | The file is written for a newer schema with `"compatible": 1`; only what schema 1 understands is shown. |
+| Sidebar is flat, no note | The layout in use is not `main-grouped` (`herdr-app status`), another machine has a file, or no space matches a group. |
+| Sidebar is flat, with a note | No file, a file that is not used, or one Herdr cannot read; hover the note for the reason. |
+| Grouped, with a note | Some groups were skipped, or the file could not be read again and the last groups stay; hover the note. |
 | A space is outside its group | Its id or folder does not match the group's rules ([matching](docs/groups-file.md#which-group-a-space-joins)). |
 | Groups are stale | The file is re-read every minute while the window is in front; switching layouts reads it at once. |
 | The mod fails to load | Run `herdr-app check ~/.config/herdr-app/mods/grouped-spaces` and `herdr-app status`. |

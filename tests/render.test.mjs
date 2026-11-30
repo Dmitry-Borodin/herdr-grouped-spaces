@@ -47,7 +47,6 @@ function learnGit(view, s) {
   view.git[JSON.stringify([machine, s.folder])] = s.repo ? {
     name: s.repo.split("/").at(-2), branch: "main", ahead: 0, behind: 0, repo: JSON.stringify([machine, s.repo]), linked: Boolean(s.linked),
   } : null;
-  view.gitKnown?.add(JSON.stringify([machine, s.folder]));
 }
 
 // Apply the space.move batch the view asked for, as the core would.
@@ -90,9 +89,10 @@ const SCENARIOS = {
 };
 const UNUSABLE = {
   missing: {},
-  invalid: { [LOCAL_FILE]: '{"schema":1,"groups":[{"id":"bad id"}]}', [`cloud:${FILE}`]: "{" },
-  unsupported: { [LOCAL_FILE]: '{"schema":2}', [`cloud:${FILE}`]: '{"schema":3}' },
-  unreachable: { [LOCAL_FILE]: new Error("too big"), [`cloud:${FILE}`]: new Error("machine away") },
+  invalid: { [LOCAL_FILE]: '{"schema":1,"groups":"acme"}', [`cloud:${FILE}`]: "{" },
+  "every group skipped": { [LOCAL_FILE]: '{"schema":1,"groups":[{"id":"bad id"}]}', [`cloud:${FILE}`]: '{"schema":1,"groups":[{"id":"a"}]}' },
+  "schema 2": { [LOCAL_FILE]: '{"schema":2}', [`cloud:${FILE}`]: '{"schema":3}' },
+  unreadable: { [LOCAL_FILE]: new Error("too big"), [`cloud:${FILE}`]: new Error("machine away") },
 };
 
 for (const [scenario, spaces] of Object.entries(SCENARIOS)) {
@@ -110,11 +110,13 @@ for (const [scenario, spaces] of Object.entries(SCENARIOS)) {
       assert.equal(ours.view.activeAt, base.view.activeAt);
       assert.deepEqual(env.privileged.filter((p) => p[0] === "exec"), []);
       const note = findById(mine.second, "groups-note");
-      if (kind === "unreachable") assert.equal(note, null);
-      else assert.ok(note, "a note explains why there are no groups");
+      assert.ok(note, "a note explains why there are no groups");
       if (kind === "missing") assert.match(noteText(note), /No groups file/);
-      if (kind === "invalid") assert.match(noteText(note), /This computer: .* is not used:\ngroups\[0\]\.id: must match/);
-      if (kind === "unsupported") assert.match(noteText(note), /schema 2 is not supported/);
+      if (kind === "invalid") assert.match(noteText(note), /This computer: .* is not used:\ngroups: must be an array/);
+      if (kind === "every group skipped") assert.match(noteText(note), /This computer: .*: some groups are not shown:\ngroups\[0\]: skipped, its id does not match/);
+      if (kind === "schema 2") assert.match(noteText(note), /schema 2 is not supported/);
+      // A read error of a machine that is there; cloud is not in machines(), so not ready.
+      if (kind === "unreadable") assert.equal(noteText(note), `This computer: ~/${FILE} could not be read:\ntoo big`);
     });
   }
 }
@@ -160,16 +162,35 @@ test("groups: headers in file order, members indented, empty groups hidden, orde
   assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), []);
 });
 
-test("groups: a newer compatible schema groups the same and notes what was read", async () => {
-  const newer = JSON.parse(GROUPS);
-  Object.assign(newer, { schema: 2, compatible: 1, later: {} });
-  newer.groups[0].icon = "rocket";
-  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: JSON.stringify(newer) } });
+test("groups: a skipped group leaves the others grouped, and the note lists it", async () => {
+  const file = JSON.parse(GROUPS);
+  file.later = {};
+  file.groups.splice(1, 0, { id: "x".repeat(65), folders: ["/home/dev/notes"] }, { id: "acme", folders: ["/home/dev"] });
+  file.groups[0].icon = "rocket";
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: JSON.stringify(file) } });
   const { second } = settleRender(view);
   assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
   assert.equal(list(second).filter((el) => idOf(el).startsWith("group-")).length, 2);
-  assert.equal(noteText(second),
-    `This computer: ~/${FILE} is written for schema 2; showing what schema 1 understands.`);
+  assert.equal(noteText(second), `This computer: ~/${FILE}: some groups are not shown:\n`
+    + "groups[1]: skipped, its id does not match [A-Za-z0-9._-]{1,64}\n"
+    + 'groups[2]: skipped, id "acme" is already used by groups[0]');
+});
+
+test("an unreadable file: no groups and Herdr's error at first; later the last good groups stay", async () => {
+  const { view, cx, settle } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: new Error("stream did not contain valid UTF-8") } });
+  const first = settleRender(view).second;
+  assert.equal(findById(first, 'group-[null,"acme"]'), null);
+  assert.equal(noteText(first), `This computer: ~/${FILE} could not be read:\nstream did not contain valid UTF-8`);
+  env.files[LOCAL_FILE] = GROUPS;
+  view.checkGroups(view.groupFiles[""].readAt + 60000, env.spaces, cx);
+  await settle();
+  assert.equal(noteText(settleRender(view).second), null);
+  env.files[LOCAL_FILE] = new Error("file is larger than 1 MiB");
+  view.checkGroups(view.groupFiles[""].readAt + 60000, env.spaces, cx);
+  await settle();
+  const later = view.render();
+  assert.ok(findById(later, 'group-[null,"acme"]'), "the last good groups stay");
+  assert.equal(noteText(later), `This computer: ~/${FILE} could not be read; showing the last groups read:\nfile is larger than 1 MiB`);
 });
 
 test("groups: folding hides members, shows a count and attention, and is kept per client", async () => {
@@ -200,7 +221,7 @@ test("groups: the active row's place counts headers; a folded group has none", a
   assert.equal(view.activeAt, -1);
 });
 
-test("groups: a drag only targets rows of the same group and rank", async () => {
+test("groups: a drag only targets siblings of the same group and rank", async () => {
   const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   const items = list(settleRender(view).second);
   view.pressed = "nested";
@@ -213,7 +234,10 @@ test("groups: a drag only targets rows of the same group and rank", async () => 
   assert.equal(view.over, null, "same group, another rank: grouping would undo the drop");
   view.pressed = "main";
   handlers(findById(items[2], "space-tree")).on_mouse_move({}, cx);
-  assert.equal(view.over, "tree");
+  assert.equal(view.over, null, "its own worktree, nested under it: nesting would undo the drop");
+  view.pressed = "notes";
+  handlers(findById(items[7], "space-notes")).on_mouse_move({}, cx);
+  assert.equal(view.over, "notes");
 });
 
 test("groups: the narrow rail draws a thin colored header that folds", async () => {
@@ -327,18 +351,731 @@ test("start: nothing moves before git has answered; the worktree then joins its 
   assert.deepEqual(order(), ["acme", "fx", "web"]);
 });
 
-test("not an answer: a failed check (null + unsure) or one in flight sends no moves", async () => {
-  for (const pending of ["unsure", "in flight"]) {
-    const { view, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
-    learn([STARTUP[0], STARTUP[2]]);
-    // What the shipped check leaves for the worktree's place: null, and unsure or not (in flight).
-    view.git[keyOf(STARTUP[1])] = null;
-    if (pending === "unsure") view.unsure.add(keyOf(STARTUP[1]));
-    for (let i = 0; i < 3; i++) { view.render(); flush(); }
-    assert.equal(moveCount(), 0, pending);
-    assert.deepEqual(order(), ["acme", "fx", "web"], pending);
+test("not an answer: a check in flight sends no moves", async () => {
+  const { view, cx, learn } = await mount(Grouped, STARTUP, { files: { [LOCAL_FILE]: STARTUP_FILE }, git: false });
+  learn([STARTUP[0], STARTUP[2]]);
+  env.exec = () => new Promise(() => {}); // git has not answered yet
+  view.check(keyOf(STARTUP[1]), cx);
+  assert.equal(Object.hasOwn(view.git, keyOf(STARTUP[1])), false, "the shipped check stores nothing while it runs");
+  for (let i = 0; i < 3; i++) { view.render(); flush(); }
+  assert.equal(moveCount(), 0);
+  assert.deepEqual(order(), ["acme", "fx", "web"]);
+});
+
+test("a finished check that failed is an answer: the machine saves its order", async () => {
+  const spaces = [{ id: "b", folder: "/b" }, { id: "a", folder: "/a" }];
+  const file = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
+  for (const failure of ["dubious ownership", "exec rejects"]) {
+    const { view, cx, learn } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: file }, git: false });
+    learn([spaces[1]]);
+    env.exec = failure === "exec rejects" ? undefined
+      : async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/b'" });
+    view.render();
+    assert.equal(moveCount(), 0, `${failure}: b's check has not finished`);
+    await view.check(keyOf(spaces[0]), cx);
+    view.render();
+    flush();
+    assert.deepEqual(order(), ["a", "b"], failure);
   }
 });
+
+test("a finished check that failed is an answer: the machine allows drags", async () => {
+  // b's git fails; a and c answered. All three are folders in one group, so they share a rank.
+  const spaces = [{ id: "b", folder: "/g/b" }, { id: "c", folder: "/g/c" }, { id: "a", folder: "/g/a" }];
+  const file = JSON.stringify({ schema: 1, groups: [{ id: "g", folders: ["/g"] }] });
+  for (const failure of ["dubious ownership", "exec rejects"]) {
+    const { view, cx, learn } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: file }, git: false });
+    learn(spaces.slice(1));
+    env.exec = failure === "exec rejects" ? undefined
+      : async () => ({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository at '/g/b'" });
+    await view.check(keyOf(spaces[0]), cx);
+    const items = list(view.render());
+    env.runs.length = 0;
+    // Drag a onto b: the drop is sent.
+    view.pressed = "a"; // the left button went down on a
+    handlers(findById(items[1], "space-b")).on_mouse_move({}, cx);
+    handlers(findById(items[1], "space-b")).on_mouse_up({}, cx);
+    assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), [["space.move", { id: "a", index: 1 }]], failure);
+  }
+});
+
+const at = (machine, id, extra = {}) => ({ id: machine ? `${machine}/${id}` : id, folder: `/${id}`, ...(machine ? { machine } : {}), ...extra });
+const groupsOf = (...ids) => JSON.stringify({ schema: 1, groups: ids.map((id) => ({ id, folders: [`/${id}`] })) });
+const READY = [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }, { name: "desk", layout: "ready" }];
+const AWAY = READY.map((x) => (x.name === "cloud" ? { ...x, layout: "unavailable" } : x));
+const AWAY_FILES = { [LOCAL_FILE]: groupsOf("a", "b"), [`cloud:${FILE}`]: groupsOf("r"), [`desk:${FILE}`]: groupsOf("x", "y") };
+const PAIR = [at(null, "main", { repo: "/main/.git" }), at(null, "tree", { repo: "/main/.git", linked: true })];
+
+// A space's current place as the mod sees it: its first tab's live terminal folder, else the
+// folder it was opened in (empty: its machine's home).
+function placeOf(s) {
+  const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+  return env.panes.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+// The shipped batch from `saved` to `target`: each row not yet in place moves to its index.
+function shippedBatch(saved, target) {
+  const now = [...saved], batch = [];
+  for (let i = 0; i < target.length; i++) {
+    const from = now.indexOf(target[i]);
+    if (from === i) continue;
+    batch.push({ id: target[i], index: i + 1 });
+    now.splice(i, 0, now.splice(from, 1)[0]);
+  }
+  return batch;
+}
+const live = (sent, now) => sent.filter((t) => now - t < 60000);
+
+// One render, checking the order-saving invariants on whatever batch it sends: only while every
+// machine with a row is ready (I1) and git has answered for every row's current place on a
+// machine with a usable file (I2); the batch is exactly the shipped one from the saved order to
+// the whole target, which is what is drawn (I3); at most 6 in any 60 s (I4); charged exactly
+// when sent, and no charge that still counts is forgotten (I6). A clock set back shifts the
+// charges and this history alike (rewind). env.runs then holds this render's runs only.
+const batchTimes = new WeakMap();
+function draw(view) {
+  if (!batchTimes.has(view)) {
+    batchTimes.set(view, []);
+    view.rewind = function (now) {
+      const shift = Grouped.prototype.rewind.call(this, now);
+      batchTimes.set(this, batchTimes.get(this).map((t) => t - shift));
+      this.shifted = (this.shifted ?? 0) + shift;
+      return shift;
+    };
+    view.arranged = function (out) {
+      const rows = Grouped.prototype.arranged.call(this, out);
+      this.targetIds = rows.map((r) => r.w.id);
+      return rows;
+    };
+    view.ordered = function () {
+      const rows = Grouped.prototype.ordered.call(this);
+      this.drawnIds = rows.map((r) => r.w.id);
+      return rows;
+    };
+  }
+  const start = Date.now();
+  const saved = order();
+  view.shifted = 0;
+  const sentBefore = [...view.sent];
+  env.runs.length = 0;
+  const tree = view.render();
+  const end = Date.now(); // the render's own clock reading lies between (tests without withClock)
+  const batch = moves().map((r) => r[1]);
+  const kept = batch.length ? view.sent.slice(0, -1) : view.sent;
+  const expected = live(sentBefore.map((t) => t - view.shifted), end);
+  assert.deepEqual(live(kept, end), expected, "I6: sends that still count are kept, shifted with the clock");
+  assert.ok(kept.every((t) => sentBefore.map((u) => u - view.shifted).includes(t)), "I6: no charge without a batch");
+  assert.deepEqual([...view.targetIds].sort(), [...saved].sort(), "the target holds exactly the spaces");
+  assert.deepEqual(view.targetIds.filter((id) => view.shown.has(id)), view.drawnIds, "the shown part of the target is drawn");
+  if (batch.length) {
+    const now = view.sent.at(-1);
+    assert.ok(now >= start && now <= end && view.sent.length === kept.length + 1, "I6: a sent batch is charged");
+    for (const s of env.spaces) {
+      assert.ok(env.machines.some((m) => (m.name ?? null) === (s.machine ?? null) && m.layout === "ready"), `I1: ${s.id}'s machine is ready`);
+      const at = placeOf(s);
+      if (view.groupFiles[s.machine ?? ""]?.state?.status === "ok" && at) {
+        assert.ok(Object.hasOwn(view.git, JSON.stringify([s.machine ?? null, at])), `I2: git answered for ${s.id} at ${at}`);
+      }
+    }
+    assert.deepEqual(batch, shippedBatch(saved, view.targetIds), "I3: the shipped batch to the whole drawn order");
+    const times = batchTimes.get(view);
+    times.push(now);
+    assert.ok(times.filter((t) => now - t < 60000).length <= 6, "I4: at most 6 batches a minute");
+  }
+  return { tree, batch };
+}
+
+// Renders until the saved order is the drawn one, applying each batch; then none is sent.
+function converge(view, label) {
+  for (let i = 0; i < 3 && order().join() !== view.drawnIds?.join(); i++) {
+    draw(view);
+    flush();
+  }
+  assert.deepEqual(order(), view.drawnIds, label);
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], `${label}: then silence`);
+}
+
+test("matrix 1: while a machine is away nothing is saved; once back one batch saves the whole order", () => withClock(async () => {
+  const cases = [
+    { spaces: [at(null, "b"), at("cloud", "r"), at(null, "a")], after: ["a", "cloud/r", "b"] },
+    { spaces: [...PAIR, at("cloud", "r"), at(null, "b")], local: groupsOf("b", "main"), after: ["b", "cloud/r", "main", "tree"] },
+    {
+      spaces: [...PAIR, at("cloud", "r"), at(null, "b"), at("desk", "y"), at("desk", "x")], local: groupsOf("b", "main"),
+      after: ["b", "cloud/r", "main", "tree", "desk/x", "desk/y"],
+    },
+    { spaces: [at(null, "b"), at("cloud", "r"), at(null, "a"), at("desk", "y"), at("desk", "x")], after: ["a", "cloud/r", "b", "desk/x", "desk/y"], long: true },
+  ];
+  for (const { spaces, local, after, long } of cases) {
+    const files = { ...AWAY_FILES, ...(local ? { [LOCAL_FILE]: local } : {}) };
+    const { view } = await mount(Grouped, spaces, { files, machines: AWAY });
+    for (let t = 0; t < (long ? 370000 : 3000); t += 1000) {
+      assert.deepEqual(draw(view).batch, [], after.join());
+      clock.now += 1000;
+    }
+    assert.match(noteText(draw(view).tree) ?? "", long ? /^Order not saved while cloud is away\.$/ : /^$/);
+    env.machines = READY;
+    assert.ok(draw(view).batch.length, "one batch at the first render");
+    flush();
+    assert.deepEqual(order(), after);
+    for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, []);
+    assert.equal(noteText(draw(view).tree), null);
+  }
+}));
+
+test("matrix 2: without a usable file, nothing is saved while a machine is away; then the shipped batch", async () => {
+  const spaces = [PAIR[0], at("cloud", "r"), PAIR[1]];
+  const base = await mount(Base, spaces, { machines: READY });
+  base.view.render();
+  const shipped = moves().map((r) => r[1]);
+  assert.ok(shipped.length);
+  for (const file of ["missing", "read in flight"]) {
+    const { view } = await mount(Grouped, spaces, { machines: AWAY });
+    if (file === "read in flight") Object.assign(view.groupFiles[""], { state: null, reading: true });
+    for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], file);
+    env.machines = READY;
+    assert.deepEqual(draw(view).batch, shipped, file);
+    flush();
+    assert.deepEqual(order(), ["main", "tree", "cloud/r"], file);
+    assert.deepEqual(draw(view).batch, [], file);
+  }
+});
+
+test("matrix 3: nothing is saved anywhere while git has not answered for a space; then one whole batch", async () => {
+  const spaces = [at(null, "b"), at("cloud", "r"), ...PAIR];
+  const files = { ...AWAY_FILES, [LOCAL_FILE]: groupsOf("main", "b") };
+  const { view, learn } = await mount(Grouped, spaces, { files, machines: READY, git: false });
+  learn(spaces.slice(1));
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, []);
+  learn([spaces[0]]);
+  assert.ok(draw(view).batch.length);
+  flush();
+  assert.deepEqual(order(), ["main", "tree", "cloud/r", "b"]);
+  converge(view, "answered");
+});
+
+test("matrix 3b: git is waited for at a space's live terminal folder, also when it opened at home", async () => {
+  const spaces = [
+    { id: "b", folder: "/b", tabs: [{ id: "tb" }] },
+    { id: "a", folder: "/a", tabs: [{ id: "ta" }] },
+    { id: "h", folder: "", tabs: [{ id: "th" }] },
+  ];
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: groupsOf("a", "b") }, git: false });
+  env.panes = [{ tab: "ta", cwd: "/a/live" }, { tab: "th", cwd: "/h" }];
+  for (const s of spaces) learnGit(view, s); // where they were opened, not where they are
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], "no answer for /a/live or /h");
+  learnGit(view, { id: "a", folder: "/a/live" });
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, [], "no answer for /h");
+  learnGit(view, { id: "h", folder: "/h" });
+  converge(view, "answered where the terminals are");
+  assert.deepEqual(order(), ["a", "b", "h"]);
+});
+
+test("matrix 4: writes that never land cost at most 6 batches a minute; after an outage the order lands at once", () => withClock(async () => {
+  const spaces = [at(null, "b"), at("cloud", "r"), at(null, "a")];
+  const { view } = await mount(Grouped, spaces, { files: AWAY_FILES, machines: READY });
+  let sent = 0, noted = 0;
+  for (let t = 0; t < 370000; t += 500) {
+    const { tree, batch } = draw(view); // the core loses every write: no flush
+    if (batch.length) sent++;
+    if (/^Order not saved: another screen disagrees or writes fail\.$/.test(noteText(tree) ?? "")) noted++;
+    clock.now += 500;
+  }
+  assert.ok(sent >= 7 && sent <= 6 * 7, `${sent} batches in 370 s`);
+  assert.ok(noted > 0, "the note says why");
+  env.machines = AWAY;
+  for (let t = 0; t < 370000; t += 1000) {
+    assert.deepEqual(draw(view).batch, []);
+    clock.now += 1000;
+  }
+  env.machines = READY;
+  assert.deepEqual(draw(view).batch.length > 0, true, "the first render after the return sends");
+  flush();
+  assert.deepEqual(order(), ["a", "cloud/r", "b"]);
+  for (let i = 0; i < 3; i++) assert.deepEqual(draw(view).batch, []);
+}));
+
+// Six lost batches a second apart, each charged; then the budget holds the seventh.
+function exhaust(view) {
+  for (let i = 0; i < 6; i++) {
+    const { batch } = draw(view); // the core loses every write
+    assert.ok(batch.length, `attempt ${i + 1} is sent`);
+    assert.equal(view.sent.length, i + 1, `attempt ${i + 1} is charged`);
+    clock.now += 1000;
+  }
+  assert.deepEqual(draw(view).batch, []);
+  assert.equal(view.held?.why, "pace");
+}
+
+test("a paced order asks for a render once its oldest send stops counting", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  exhaust(view);
+  clock.now = view.sent[0] + 59999;
+  const before = cx.notified;
+  view.checkGroups(clock.now, env.spaces, cx);
+  assert.equal(cx.notified, before, "not yet");
+  clock.now += 1;
+  view.checkGroups(clock.now, env.spaces, cx);
+  assert.equal(cx.notified, before + 1, "a render at expiry");
+  assert.ok(draw(view).batch.length);
+  flush();
+  assert.deepEqual(order(), ["a", "b"]);
+}));
+
+test("a clock set back keeps the budget: still at most 6 batches a minute, and sent again within a minute", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  exhaust(view);
+  clock.now -= 3600000;
+  view.checkNew(cx); // the 250 ms timer
+  let sentAt = null;
+  for (let t = 0; t <= 60000 && sentAt === null; t += 1000) {
+    if (draw(view).batch.length) sentAt = t; // draw() checks the budget, shifted with the clock
+    clock.now += 1000;
+  }
+  assert.ok(sentAt !== null && sentAt >= 50000, `sent again after ${sentAt} ms`);
+}));
+
+test("after a clock set back, a lost batch's retry and a held order's note need no other render", () => withClock(async () => {
+  {
+    const { view, cx } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+    assert.ok(draw(view).batch.length); // lost
+    clock.now -= 3600000;
+    const before = cx.notified;
+    for (let i = 0; i < 5; i++) { clock.now += 250; view.checkNew(cx); } // the 250 ms timer only
+    assert.ok(cx.notified > before, "the retry asks for a render");
+    assert.ok(draw(view).batch.length, "retried");
+  }
+  {
+    const { view, cx } = await mount(Grouped, [at(null, "b"), at("cloud", "r"), at(null, "a")], { files: AWAY_FILES, machines: AWAY });
+    for (let t = 0; t <= 61000; t += 1000) { draw(view); clock.now += 1000; }
+    assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/);
+    clock.now -= 3600000;
+    view.checkNew(cx);
+    assert.match(noteText(draw(view).tree) ?? "", /^Order not saved while cloud is away\.$/, "the note stays");
+  }
+}));
+
+test("a clock set back is applied before a new row or a git check is stamped", () => withClock(async () => {
+  for (const entry of ["timer", "render"]) {
+    const { view, cx } = await mount(Grouped, [at("cloud", "old")], { machines: READY });
+    view.render();
+    env.spaces.push({ ...at("cloud", "new"), name: "new", tabs: [] });
+    env.exec = () => new Promise(() => {}); // its git never answers
+    clock.now -= 3600000;
+    if (entry === "timer") view.checkNew(cx);
+    assert.equal(findById(view.render(), "space-cloud/new"), null, `${entry}: a new row waits its 1.5 s`);
+    clock.now += 1500;
+    view.checkNew(cx);
+    assert.equal(findById(view.render(), "space-cloud/new"), null, `${entry}: still within 1.5 s`);
+    clock.now += 1;
+    assert.ok(findById(view.render(), "space-cloud/new"), `${entry}: shown after 1.5 s`);
+  }
+  {
+    const { view, cx, settle } = await mount(Grouped, [], { machines: READY });
+    view.render();
+    env.spaces.push({ ...at("cloud", "new"), name: "new", tabs: [] });
+    let looks = 0;
+    env.exec = async (_p, args) => {
+      if (args.at(-1) === "--show-toplevel") looks++;
+      return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": "/new", "--git-common-dir": "/new/.git" }[args.at(-1)] ?? "0 0"}\n` };
+    };
+    clock.now -= 3600000;
+    view.checkNew(cx);
+    await settle();
+    clock.now += 250;
+    view.checkNew(cx);
+    await settle();
+    assert.equal(looks, 1, "the new place is not looked at again before the minute's fallback");
+  }
+}));
+
+test("a clock set back right after start still rereads the groups file within the minute", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
+  const reads = env.reads.length;
+  env.files[LOCAL_FILE] = groupsOf("a", "b");
+  clock.now -= 3600000; // before the first render or timer
+  view.render();
+  for (let t = 0; t < 60000; t += 250) { clock.now += 250; view.checkNew(cx); await settle(); }
+  assert.equal(env.reads.length, reads + 1, "one reread within the minute");
+  assert.deepEqual(view.groupFiles[""].state.groups.map((g) => g.id), ["a", "b"]);
+}));
+
+test("a queued git check that starts after a clock set back is not repeated", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, Array.from({ length: 7 }, (_, k) => at("cloud", `r${k}`)), { machines: READY, git: false });
+  view.render();
+  let resume;
+  const pause = new Promise((r) => { resume = r; });
+  const looks = [];
+  env.exec = async (_p, args, { cwd }) => {
+    if (args.at(-1) === "--show-toplevel") looks.push(cwd);
+    if (cwd === "/r6") return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": `${cwd}/.git` }[args.at(-1)] ?? "0 0"}\n` };
+    await pause; // six at once; the repo at /r6 waits in the queue
+    return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+  };
+  view.checkNew(cx);
+  assert.equal(looks.length, 6);
+  clock.now -= 3600000;
+  resume();
+  await settle();
+  assert.equal(looks.filter((c) => c === "/r6").length, 1, "/r6 started after the set back");
+  clock.now += 250;
+  view.checkNew(cx);
+  await settle();
+  assert.equal(looks.filter((c) => c === "/r6").length, 1, "not looked at again before the minute's fallback");
+}));
+
+test("a clock set back while a render runs: the render stores one reading, so a lost batch still waits 1 s", () => withClock(async () => {
+  const { view } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
+  const machines = env.machines;
+  let jump = true;
+  // machines() is read after the render's rows are built and before its batch is stamped.
+  Object.defineProperty(env, "machines", {
+    configurable: true, enumerable: true,
+    get() { if (jump) { jump = false; clock.now -= 3600000; } return machines; },
+  });
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0, "sent; the core loses it");
+  assert.equal(jump, false, "the clock was set back during the render");
+  Object.defineProperty(env, "machines", { configurable: true, enumerable: true, writable: true, value: machines });
+  for (let t = 250; t < 1250; t += 250) {
+    clock.now += 250;
+    env.runs.length = 0;
+    view.render();
+    assert.equal(moveCount(), 0, `not retried after ${t} ms`);
+  }
+  clock.now += 250;
+  env.runs.length = 0;
+  view.render();
+  assert.ok(moveCount() > 0, "retried once 1 s has passed since the set back was seen");
+}));
+
+test("after a clock set back the groups file is still read again every minute", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
+  clock.now += 1000;
+  view.checkNew(cx);
+  const reads = env.reads.length;
+  clock.now -= 3600000;
+  for (let t = 0; t < 61000; t += 250) { clock.now += 250; view.checkNew(cx); }
+  await settle();
+  assert.equal(env.reads.length, reads + 1, "one reread within the minute");
+}));
+
+test("matrix 5: a reverted order is sent again after 1 s; away and back again and again stays within the budget", () => withClock(async () => {
+  const spaces = [at(null, "b"), at("cloud", "r"), at(null, "a")];
+  {
+    const { view } = await mount(Grouped, spaces, { files: AWAY_FILES, machines: READY });
+    assert.ok(draw(view).batch.length);
+    flush();
+    env.spaces = spaces.map((s) => env.spaces.find((x) => x.id === s.id)); // another screen reverts it
+    clock.now += 500;
+    assert.deepEqual(draw(view).batch, []);
+    assert.equal(view.sent.length, 1);
+    clock.now += 600;
+    assert.ok(draw(view).batch.length, "sent again after 1 s");
+  }
+  {
+    const { view } = await mount(Grouped, spaces, { files: AWAY_FILES, machines: READY });
+    assert.ok(draw(view).batch.length); // lost
+    for (let cycle = 0; cycle < 20; cycle++) {
+      for (const machines of [AWAY, READY]) {
+        env.machines = machines;
+        for (let t = 0; t < 1000; t += 250) {
+          const { batch } = draw(view); // writes keep failing
+          if (machines === AWAY) assert.deepEqual(batch, []);
+          clock.now += 250;
+        }
+      }
+    }
+    clock.now += 60000;
+    converge(view, "writes work again");
+  }
+}));
+
+test("a drop is refused when a git answer arrives between hover and release, and works otherwise", async () => {
+  const spaces = [at("cloud", "b"), at("cloud", "a")];
+  const files = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b"] }] }) };
+  for (const answer of [true, false]) {
+    const { view, cx, settle, learn } = await mount(Grouped, spaces, { files, machines: READY, git: false });
+    learn([spaces[0]]);
+    let release;
+    const pending = new Promise((r) => { release = r; });
+    env.exec = async (_program, args) => {
+      await pending; // git answers that a is a linked worktree of another repo: another rank
+      const opt = args.at(-1);
+      const stdout = opt === "--show-toplevel" ? "/a" : opt === "--git-common-dir" ? "/other/.git" : args[0] === "symbolic-ref" ? "refs/heads/x" : "0 0";
+      return { code: 0, stdout: `${stdout}\n`, stderr: "" };
+    };
+    view.refreshGit([keyOf(spaces[1])], cx);
+    const target = findById(view.render(), "space-cloud/b");
+    view.pressed = "cloud/a";
+    handlers(target).on_mouse_move({}, cx);
+    assert.equal(view.over, "cloud/b");
+    if (answer) {
+      release();
+      await settle();
+    }
+    env.runs.length = 0;
+    handlers(target).on_mouse_up({}, cx);
+    assert.deepEqual(moves().map((r) => r[1]), answer ? [] : [{ id: "cloud/a", index: 1 }], answer ? "git answered: no drop" : "a normal drop");
+    release();
+    await settle();
+  }
+});
+
+// Presses `from` and hovers `onto` in a fresh render; returns the release, which returns the moves
+// it sent (applied as the core would).
+function dragOnto(view, cx, from, onto) {
+  const target = findById(view.render(), `space-${onto}`);
+  view.pressed = from;
+  handlers(target).on_mouse_move({}, cx);
+  assert.equal(view.over, onto, "a drop target as drawn");
+  return () => {
+    env.runs.length = 0;
+    handlers(target).on_mouse_up({}, cx);
+    return flush();
+  };
+}
+const CLOUD_GROUP = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b", "c", "main"] }] }) };
+// git on cloud: each folder in `worktrees` is a worktree of /else's repo; any other is no repo.
+const worktreesAt = (worktrees) => async (_p, args, { cwd }) => (worktrees.includes(cwd)
+  ? { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": "/else/.git" }[args.at(-1)] ?? "0 0"}\n` }
+  : { code: 128, stdout: "", stderr: "fatal: not a git repository" });
+// A drop that is sent lands; the next render then has nothing to put back.
+function nothingPutBack(view) {
+  env.runs.length = 0;
+  view.render();
+  assert.deepEqual(moves(), [], "the next render moves nothing back");
+}
+
+test("a drop is checked at release against git then: a recheck that lands after a cd away and back", () => withClock(async () => {
+  const spaces = [at("cloud", "b"), at("cloud", "a", { tabs: [{ id: "t" }] })];
+  const { view, cx, settle } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY, git: false });
+  env.panes = [{ tab: "t", cwd: "/a" }];
+  const answers = worktreesAt(["/a"]);
+  env.exec = answers;
+  view.checkNew(cx);
+  await settle();
+  view.render();
+  assert.equal(view.groupOf["cloud/a"].rank, 2, "a worktree ranks below b");
+  let answer;
+  const pending = new Promise((r) => { answer = r; });
+  let started = 0;
+  env.exec = (...args) => (++started > 4 ? new Promise(() => {}) : pending.then(() => answers(...args)));
+  clock.now += 60001;
+  view.checkNew(cx); // the minute's recheck of /a (four git runs); its answer waits
+  clock.now += 250;
+  env.panes[0].cwd = "/b";
+  view.checkNew(cx); // a cd away forgets /a's answer
+  view.render();
+  clock.now += 250;
+  env.panes[0].cwd = "/a";
+  view.checkNew(cx); // and back, while the recheck still runs
+  const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+  answer();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(view.git[keyOf(spaces[1])]?.linked, true, "the recheck landed");
+  assert.deepEqual(release(), [], "a and b no longer share a rank");
+  nothingPutBack(view);
+}));
+
+test("a drop is checked at release against the terminal's folder: a cd into a worktree git already knows", () => withClock(async () => {
+  for (const poll of [false, true]) {
+    const spaces = [at("cloud", "b"), at("cloud", "a", { tabs: [{ id: "t" }] }), at("cloud", "c")];
+    const { view, cx, settle } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY, git: false });
+    env.panes = [{ tab: "t", cwd: "/a" }];
+    env.exec = worktreesAt(["/c"]);
+    view.checkNew(cx);
+    await settle();
+    const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+    env.exec = () => new Promise(() => {}); // the cd's own check never finishes
+    clock.now += 250;
+    env.panes[0].cwd = "/c";
+    if (poll) view.checkNew(cx);
+    assert.deepEqual(release(), [], `poll ${poll}: a is in c's worktree now, another rank than b`);
+    nothingPutBack(view);
+    assert.equal(view.groupOf["cloud/a"].rank, view.groupOf["cloud/c"].rank);
+  }
+}));
+
+test("a drop is checked at release against the spaces then: a main checkout closed during the drag", () => withClock(async () => {
+  for (const poll of [false, true]) {
+    const tree = { repo: "/main/.git", linked: true };
+    const spaces = [at("cloud", "b"), at("cloud", "main", { repo: "/main/.git" }), at("cloud", "a", tree), at("cloud", "c", tree)];
+    const { view, cx } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY });
+    view.pressed = "cloud/a";
+    handlers(findById(view.render(), "space-cloud/b")).on_mouse_move({}, cx);
+    assert.equal(view.over, null, "a worktree under main is no sibling of b, although they share a rank");
+    const release = dragOnto(view, cx, "cloud/a", "cloud/c");
+    env.spaces = env.spaces.filter((s) => s.id !== "cloud/main");
+    if (poll) view.checkNew(cx);
+    assert.deepEqual(release(), [{ id: "cloud/a", index: 3 }], `poll ${poll}: without main, a and c are top-level worktrees of one rank`);
+    nothingPutBack(view);
+  }
+}));
+
+test("a drop is checked at release against nesting: git then puts the dragged row under its target", async () => {
+  const spaces = [at("cloud", "b", { repo: "/b/.git" }), at("cloud", "a")];
+  const files = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "same", spaces: ["a", "b"] }] }) };
+  const { view, cx, settle, learn } = await mount(Grouped, spaces, { files, machines: READY, git: false });
+  learn([spaces[0]]);
+  let answer;
+  const pending = new Promise((r) => { answer = r; });
+  env.exec = async (_p, args, { cwd }) => {
+    await pending; // a is a worktree of b's repo
+    return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": "/b/.git" }[args.at(-1)] ?? "0 0"}\n` };
+  };
+  view.checkNew(cx);
+  const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+  answer();
+  await settle();
+  assert.equal(view.groupOf["cloud/a"].rank, view.groupOf["cloud/b"].rank, "nested under b, a shares its rank");
+  assert.deepEqual(release(), [], "but is no longer b's sibling");
+  nothingPutBack(view);
+  assert.deepEqual(order(), ["cloud/b", "cloud/a"]);
+});
+
+test("a drop drawn after another screen reordered the spaces is sent, also after the timer saw the change", () => withClock(async () => {
+  const { view, cx } = await mount(Grouped, [at("cloud", "b"), at("cloud", "a"), at("cloud", "c")], { files: CLOUD_GROUP, machines: READY });
+  view.render();
+  env.spaces.reverse(); // the other screen's order: c, a, b
+  const release = dragOnto(view, cx, "cloud/a", "cloud/c");
+  clock.now += 250;
+  view.checkNew(cx);
+  assert.deepEqual(release(), [{ id: "cloud/a", index: 1 }]);
+  nothingPutBack(view);
+}));
+
+test("a remote file read given up on does not cancel a local drop", () => withClock(async () => {
+  const both = JSON.stringify({ schema: 1, groups: [{ id: "group", spaces: ["a", "b"] }] });
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: both }, machines: READY });
+  let finish;
+  env.files[`cloud:${FILE}`] = new Promise((r) => { finish = r; });
+  env.spaces.push({ ...at("cloud", "r"), name: "r", tabs: [] });
+  clock.now += 250;
+  view.checkNew(cx); // starts cloud's read
+  assert.ok(view.groupFiles.cloud.reading);
+  env.spaces.pop();
+  clock.now += 250;
+  view.checkNew(cx); // cloud has no spaces left: its read is not used
+  assert.equal(view.groupFiles.cloud, undefined);
+  const release = dragOnto(view, cx, "a", "b");
+  finish(both);
+  await settle();
+  assert.deepEqual(release(), [{ id: "a", index: 1 }]);
+  nothingPutBack(view);
+}));
+
+test("matrix 7: drags: none on a machine that is away; a local drop while another machine is away; a drop while git is pending", async () => {
+  const two = [at(null, "b"), at("cloud", "r"), at("cloud", "s")];
+  const cloudOne = { ...AWAY_FILES, [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "c", folders: ["/"] }] }) };
+  const drop = (view, cx, from, onto) => {
+    const target = findById(view.render(), `space-${onto}`);
+    env.runs.length = 0;
+    view.pressed = from; // the left button went down on `from`
+    handlers(target).on_mouse_move({}, cx);
+    return target;
+  };
+  for (const awayAt of ["start", "drop"]) {
+    const { view, cx } = await mount(Grouped, two, { files: cloudOne, machines: awayAt === "start" ? AWAY : READY });
+    const target = drop(view, cx, "cloud/s", "cloud/r");
+    if (awayAt === "drop") {
+      assert.equal(view.over, "cloud/r", "a drop target while cloud is ready");
+      env.machines = AWAY;
+    }
+    handlers(target).on_mouse_up({}, cx);
+    assert.equal(moveCount(), 0, awayAt);
+  }
+  const one = { ...AWAY_FILES, [LOCAL_FILE]: JSON.stringify({ schema: 1, groups: [{ id: "g", folders: ["/g"] }] }) };
+  {
+    const spaces = [{ id: "b", folder: "/g/b" }, at("cloud", "r"), { id: "a", folder: "/g/a" }];
+    const { view, cx } = await mount(Grouped, spaces, { files: one, machines: AWAY });
+    const sent = [...view.sent];
+    const target = drop(view, cx, "a", "b");
+    handlers(target).on_mouse_up({}, cx);
+    assert.deepEqual(moves().map((r) => r[1]), [{ id: "a", index: 1 }], "a local drop while cloud is away");
+    assert.deepEqual(view.sent, sent, "a drop is not charged");
+  }
+  {
+    // The file is read again during the drag and puts a and b in different groups.
+    const spaces = [{ id: "b", folder: "/g/b" }, { id: "a", folder: "/g/a" }];
+    const { view, cx, settle } = await mount(Grouped, spaces, { files: { ...one } });
+    const separate = JSON.stringify({ schema: 1, groups: [{ id: "ga", folders: ["/g/a"] }, { id: "gb", folders: ["/g/b"] }] });
+    for (const repaint of [false, true]) {
+      env.files[LOCAL_FILE] = one[LOCAL_FILE];
+      view.readGroups("", Date.now(), cx);
+      await settle();
+      let target = drop(view, cx, "a", "b");
+      assert.equal(view.over, "b");
+      env.files[LOCAL_FILE] = separate;
+      view.readGroups("", Date.now(), cx);
+      await settle();
+      if (repaint) target = findById(view.render(), "space-b");
+      env.runs.length = 0;
+      handlers(target).on_mouse_up({}, cx);
+      assert.equal(moveCount(), 0, `the drop is checked again at release (${repaint ? "after" : "before"} the repaint)`);
+    }
+  }
+  {
+    const spaces = [{ id: "b", folder: "/g/b" }, { id: "c", folder: "/g/c" }, { id: "a", folder: "/g/a" }];
+    const { view, cx, learn } = await mount(Grouped, spaces, { files: one, machines: READY, git: false });
+    learn([spaces[0], spaces[2]]); // c's git is pending
+    const sent = [...view.sent];
+    const target = drop(view, cx, "a", "b");
+    handlers(target).on_mouse_up({}, cx);
+    assert.deepEqual(moves().map((r) => r[1]), [{ id: "a", index: 1 }], "a drop while git is pending");
+    assert.deepEqual(view.sent, sent, "a drop is not charged");
+  }
+});
+
+// A small seeded generator, so a failure names the seed that reproduces it.
+function random(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test("matrix 8: random rows, files, readiness, git, lost writes and a second screen keep every invariant", () => withClock(async () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const rnd = random(seed);
+    const pick = (list) => list[Math.floor(rnd() * list.length)];
+    const names = [null, "cloud", "desk"];
+    const spaces = [];
+    for (let i = 0; i < 3 + Math.floor(rnd() * 6); i++) {
+      const machine = pick(names);
+      const group = pick(["a", "b", "c"]);
+      spaces.push({ id: `${machine ? `${machine}/` : ""}s${i}`, folder: `/${group}/s${i}`, ...(machine ? { machine } : {}) });
+    }
+    const files = {};
+    for (const m of names) {
+      const path = m ? `${m}:${FILE}` : LOCAL_FILE;
+      const kind = pick(["usable", "usable", "missing", "invalid"]);
+      if (kind === "usable") files[path] = groupsOf(...["c", "b", "a"].sort(() => rnd() - 0.5));
+      if (kind === "invalid") files[path] = "{";
+    }
+    const state = () => names.map((name) => ({ name, layout: rnd() < 0.9 ? "ready" : pick(["unavailable", "loading"]) }));
+    const { view, learn } = await mount(Grouped, spaces, { files, machines: state(), git: false });
+    learn(spaces.filter(() => rnd() < 0.7));
+    const label = `seed ${seed}`;
+    for (let step = 0; step < 80; step++) {
+      const event = rnd();
+      if (event < 0.1) env.machines = state();
+      else if (event < 0.4) learn([pick(env.spaces)]);
+      else if (event < 0.45) {
+        const s = pick(env.spaces); // a cd: git has not answered for the new place
+        s.folder = `/${pick(["a", "b", "c"])}/${s.id.split("/").pop()}-${step}`;
+      } else if (event < 0.6) env.spaces = [...env.spaces].sort(() => rnd() - 0.5); // another screen
+      const { batch } = draw(view);
+      if (batch.length && rnd() < 0.6) flush(); // else the write is lost
+      clock.now += 100 + Math.floor(rnd() * 2000);
+    }
+    env.machines = READY;
+    learn(env.spaces);
+    clock.now += 61000;
+    converge(view, label);
+  }
+}));
 
 test("a cd with git unanswered draws the same and moves nothing", async () => {
   const spaces = LOCAL.map((s) => ({ ...s, tabs: [{ id: `tab-${s.id}` }] }));
@@ -365,12 +1102,12 @@ test("a new space leaves the headers on screen as they were", async () => {
   assert.equal(moveCount(), 0, "the new space's git has not answered");
 });
 
-test("two screens: one that is unsure about a space sends nothing; the order is the other's", async () => {
+test("two screens: one whose git check of a space still runs sends nothing; the order is the other's", async () => {
   const a = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   const b = await mountMore(Grouped, LOCAL, { git: false });
   for (const s of LOCAL.slice(1)) learnGit(b.view, s);
-  b.view.git[keyOf(LOCAL[0])] = null;
-  b.view.unsure.add(keyOf(LOCAL[0]));
+  env.exec = () => new Promise(() => {});
+  b.view.check(keyOf(LOCAL[0]), b.cx);
   for (let i = 0; i < 4; i++) {
     env.runs.length = 0;
     b.view.render();
@@ -412,18 +1149,15 @@ async function twoScreens({ rounds, interleave = false, churn = false }) {
     }
     if (interleave) {
       const lists = views.map((v) => {
-        env.runs.length = 0;
-        v.view.render();
-        const mine = env.runs.filter((r) => r[0] === "space.move");
+        draw(v.view);
+        const mine = moves();
         if (mine.length) batches++;
         return mine;
       });
       apply(lists);
     } else {
       for (const v of views) {
-        env.runs.length = 0;
-        v.view.render();
-        if (moveCount()) batches++;
+        if (draw(v.view).batch.length) batches++;
         flush();
         // Each screen's 250 ms timer sees the change before the other screen answers it.
         for (const w of views) w.view.checkGroups(clock.now, env.spaces, w.cx);
@@ -454,43 +1188,29 @@ async function withClock(fn) {
   try { await fn(); } finally { Date.now = realNow; }
 }
 
-for (const churn of [false, true]) {
-  test(`two screens with different files send at most 6 batches, then one a minute${churn ? ", even while commits change branches" : ""}, and agree once the file is read`, () => withClock(async () => {
-    const run = await twoScreens({ rounds: 30, churn });
-    const total = run.batches();
-    assert.ok(total > 0 && total <= 6, `${total} batches`);
-    // Then at most one send per screen per minute (80 rounds of 1.5 s = 2 minutes).
-    for (let i = 0; i < 80; i++) await run.round();
-    assert.ok(run.batches() - total <= 6, `${run.batches() - total} sends in 2 minutes of backoff`);
+// Matrix 6. draw() checks each screen's budget on every render.
+for (const [interleave, churn] of [[false, false], [false, true], [true, false]]) {
+  test(`two screens with different files${interleave ? " interleaved" : ""}${churn ? " while commits change branches" : ""}: at most 6 batches a minute each for 10 minutes, and agree once the file is read`, () => withClock(async () => {
+    const run = await twoScreens({ rounds: 400, interleave, churn });
+    assert.ok(run.batches() > 0);
     await run.fixFile();
     assert.equal(moveCount(), 0);
     assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
   }));
 }
 
-test("two screens whose batches the core applies interleaved send a bounded number, then one a minute", () => withClock(async () => {
-  const run = await twoScreens({ rounds: 20, interleave: true });
-  const total = run.batches();
-  // Per screen: 3 batches and 5 retries of a batch that did not land.
-  assert.ok(total > 0 && total <= 16, `${total} batches`);
-  for (let i = 0; i < 80; i++) await run.round();
-  assert.ok(run.batches() - total <= 6, `${run.batches() - total} sends in 2 minutes of backoff`);
-  await run.fixFile();
-  assert.equal(moveCount(), 0);
-  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
-}));
-
 // Seven spaces, in the reverse of the file's order.
 const SEVEN = "abcdefg".split("").map((id) => ({ id, folder: `/p/${id}` }));
 const SEVEN_FILE = JSON.stringify({ schema: 1, groups: "gfedcba".split("").map((id) => ({ id, folders: [`/p/${id}`] })) });
 const sevenOrder = "gfedcba".split("");
 
-test("an outage: writes lost for 10 s while the machine is away, then the order is saved", () => withClock(async () => {
+test("an outage: nothing is sent for 10 s while the machine is away, then the order is saved", () => withClock(async () => {
   const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
   env.machines = [{ name: null, layout: "unavailable" }];
   for (let t = 0; t < 10000; t += 250) {
     env.runs.length = 0;
-    view.render(); // the core is away: every write is lost
+    view.render(); // the core is away: a machine that is not ready holds its order
+    assert.equal(moveCount(), 0);
     clock.now += 250;
   }
   env.machines = [{ name: null, layout: "ready" }];
@@ -506,98 +1226,6 @@ test("an outage: writes lost for 10 s while the machine is away, then the order 
   assert.equal(noteText(view.render()), null);
 }));
 
-test("writes that never land: a bounded burst, one send a minute for five minutes, then none until a reconnect; the note stays up", () => withClock(async () => {
-  const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
-  const sendsBetween = (from, to) => sends.filter((t) => t >= from && t < to).length;
-  const sends = [];
-  const NOTE = /This computer: order not saved: another screen disagrees or writes fail\./;
-  let firstNote = null, gaps = 0, inFlight = null;
-  const start = clock.now;
-  const step = (until) => {
-    for (; clock.now - start < until; clock.now += 500) {
-      env.runs.length = 0;
-      const tree = view.render(); // the core loses every write: no flush
-      if (moveCount()) sends.push(clock.now - start);
-      // The fifth send a minute apart is in flight: not "stopped" yet.
-      if (moveCount() && sends.length === 6 + 5) inFlight = noteText(tree);
-      // Once shown, the note stays on every render, also on the one that sends a backoff batch.
-      const shown = NOTE.test(noteText(tree) ?? "");
-      if (shown && firstNote === null) firstNote = clock.now - start;
-      else if (!shown && firstNote !== null) gaps++;
-    }
-  };
-  step(10 * 60000);
-  assert.equal(sendsBetween(0, 60000), 1 + 5, "the batch and its five retries");
-  for (let minute = 1; minute <= 5; minute++) assert.equal(sendsBetween(minute * 60000, (minute + 1) * 60000), 1, `minute ${minute}`);
-  assert.equal(sendsBetween(6 * 60000, 10 * 60000), 0, "stopped after five rounds");
-  assert.ok(firstNote !== null && firstNote < 60000, `note from ${firstNote} ms`);
-  assert.equal(gaps, 0, "renders without the note after it first showed");
-  assert.doesNotMatch(inFlight ?? "", /Stopped trying/, "while the last send is in flight");
-  assert.match(inFlight ?? "", /order not saved/);
-  assert.match(noteText(view.render()), /Stopped trying until the file, the spaces or the connection change\./);
-  // Drag still works there: only an unsettled machine has its drags turned off.
-  const items = list(view.render());
-  view.pressed = "a";
-  handlers(findById(items[1], "space-g")).on_mouse_move({}, { notify() {} });
-  assert.equal(view.over, null, "another group");
-  assert.equal(view.groupHeld.size, 0);
-  // The machine reconnects: it tries again, and the order lands.
-  env.machines = [{ name: null, layout: "unavailable" }];
-  view.render();
-  env.machines = [{ name: null, layout: "ready" }];
-  env.runs.length = 0;
-  view.render();
-  assert.ok(moveCount() > 0, "sends again after a reconnect");
-  flush();
-  view.render();
-  assert.deepEqual(order(), sevenOrder);
-  assert.equal(noteText(view.render()), null, "the note goes once the order lands");
-}));
-
-test("an order that held for a minute resets the limits; one that just landed does not", () => withClock(async () => {
-  const { view } = await mount(Grouped, SEVEN, { files: { [LOCAL_FILE]: SEVEN_FILE } });
-  // The first batch lands; then another screen reorders twice, and each time this screen's
-  // batch lands again: three batches.
-  for (let k = 0; k < 3; k++) {
-    if (k) env.spaces.reverse();
-    env.runs.length = 0;
-    view.render();
-    assert.ok(moveCount() > 0, `batch ${k + 1}`);
-    flush();
-    view.render();
-    clock.now += 2000;
-  }
-  assert.deepEqual(order(), sevenOrder);
-  env.spaces.reverse(); // again, right after the third batch landed: held to the backoff pace
-  env.runs.length = 0;
-  view.render();
-  assert.equal(moveCount(), 0, "limits kept right after landing");
-  env.spaces.reverse();
-  for (let t = 0; t < 61000; t += 500) { view.render(); clock.now += 500; }
-  // After a minute of agreement the limits are fresh: two quick disagreements both get a batch
-  // (the backoff alone would allow only one a minute).
-  for (let k = 0; k < 2; k++) {
-    env.spaces.reverse();
-    env.runs.length = 0;
-    view.render();
-    assert.ok(moveCount() > 0, `fresh batch ${k + 1} after a minute of agreement`);
-    flush();
-    view.render();
-    clock.now += 2000;
-  }
-}));
-
-test("two screens that disagree for good stop after five backoff rounds, and start again when the file changes", () => withClock(async () => {
-  const run = await twoScreens({ rounds: 30 });
-  for (let i = 0; i < 6 * 40; i++) await run.round(); // six minutes of 1.5 s rounds
-  const stopped = run.batches();
-  for (let i = 0; i < 4 * 40; i++) await run.round();
-  assert.equal(run.batches() - stopped, 0, "no sends after five rounds a minute apart");
-  await run.fixFile();
-  assert.equal(moveCount(), 0);
-  assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
-}));
-
 test("a space at its machine's home (empty place) does not keep the machine from saving", async () => {
   const spaces = [{ id: "b", folder: "/b" }, { id: "a", folder: "/a" }, { id: "home", folder: "" }];
   const file = JSON.stringify({ schema: 1, groups: [{ id: "a", folders: ["/a"] }, { id: "b", folders: ["/b"] }] });
@@ -606,23 +1234,6 @@ test("a space at its machine's home (empty place) does not keep the machine from
   view.render();
   flush();
   assert.deepEqual(order(), ["a", "b", "home"]);
-});
-
-test("no drag while a machine's order is not saved", async () => {
-  const { view, cx, learn } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS }, git: false });
-  learn(LOCAL.slice(1)); // "tool" etc. answered, "notes" (LOCAL[0]) not
-  const items = list(view.render());
-  assert.equal(moveCount(), 0);
-  view.pressed = "main";
-  handlers(findById(items[2], "space-tree")).on_mouse_move({}, cx);
-  assert.equal(view.over, null);
-  learn();
-  const settled = list(view.render());
-  flush();
-  view.pressed = "main";
-  handlers(findById(list(view.render())[2], "space-tree")).on_mouse_move({}, cx);
-  assert.equal(view.over, "tree");
-  assert.ok(settled.length);
 });
 
 test("settling: changing git and a changed file each move once, then the order holds", async () => {
@@ -695,7 +1306,7 @@ test("a space whose git never answers: groups shown, order not saved, and the no
   learn([STARTUP[0], STARTUP[2]]);
   view.render();
   assert.equal(noteText(view.render()), null);
-  view.groupRun[""].since -= 61000;
+  view.heldSince -= 61000;
   const tree = view.render();
   assert.match(noteText(tree), /^This computer: groups are shown but their order is not saved: git has not answered for 1 space\(s\)\.$/);
   assert.ok(findById(tree, 'group-[null,"acme"]'));

@@ -2,9 +2,12 @@
   "schema": 1,
   "groups": [
     "not an object",
-    { "title": 42, "color": "rgb(1,2,3)", "folders": "/srv" },
-    { "id": "has space", "main": "~/src", "folders": ["relative/path", "/ok"], "spaces": [""] },
+    { "id": "first", "folders": ["/first"] },
+    { "title": 42, "folders": ["/srv"] },
+    { "id": "has space and is far longer than sixty-four characters, so never shown back", "folders": ["/x"] },
     { "id": "empty", "folders": [], "spaces": [] },
-    { "id": "long", "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "folders": ["/x"] }
+    { "id": "lenient", "title": 42, "color": "rgb(1,2,3)", "main": "~/src", "folders": ["relative/path", "/ok", 7], "spaces": ["", "s1", null] },
+    { "id": "first", "folders": ["/again"] },
+    { "id": "last", "folders": "/not-a-list", "spaces": ["s2"] }
   ]
 }
