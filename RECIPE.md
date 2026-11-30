@@ -4,8 +4,8 @@ Herdr's own window with one change: the spaces list in the sidebar is grouped by
 group has a foldable header with a colored dot and the project's name, and its spaces sit under it
 in a steady order: the main checkout with its worktrees, then nested repos, then other worktrees.
 Groups come from a small JSON file on each machine (`~/.config/herdr-grouped-spaces/groups.json`)
-that any tool can write. Without that file the sidebar looks and works like Herdr's, except
-for when it saves the order (below).
+that any tool can write. Without that file the rows are drawn as in Herdr; when the order is
+saved and which drags are allowed differ (below).
 
 ![Grouped Spaces](preview.png)
 
