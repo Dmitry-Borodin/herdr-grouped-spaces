@@ -263,7 +263,9 @@ export default class Spaces extends View {
   // One place's git: branch, ahead/behind, its repo.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
-    this.checked[key] = Date.now();
+    const now = Date.now(); // grouped-spaces: a clock set back shifts stored times before this one
+    this.rewind(now);
+    this.checked[key] = now;
     this.unsure.delete(key);
     try {
       // Ref-only reads avoid scanning the worktree or waking its index watch.
@@ -327,7 +329,8 @@ export default class Spaces extends View {
   // docs/groups-file.md). Everything from here to the next shipped method is this mod's.
   initGroups(cx) {
     this.groupFiles = {}; // machineKey -> { state, error, sig, readAt, wanted, ready, reading }
-    this.groupOf = {}; // space -> { key, title, color, rank } at the last ordered()
+    this.groupOf = {}; // space -> { key, title, color, rank } at the last rowsFor()
+    this.drawn = new Map(); // space -> its row ({ w, g, tree }) at the last rowsFor()
     // Places whose git check finished, also with a failure; a check in flight stores null in
     // this.git but is not an answer.
     this.gitKnown = new Set();
@@ -336,7 +339,9 @@ export default class Spaces extends View {
     this.held = null; // why the last render saved no order: { why: "away" | "git" | "pace", machine, count }
     this.heldSince = null;
     try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
-    this.checkGroups(Date.now(), spaces(), cx);
+    const now = Date.now();
+    this.rewind(now); // the clock's baseline, before the first read is stamped
+    this.checkGroups(now, spaces(), cx);
   }
 
   // Read a machine's file again when its spaces or their folders change (at most every 5 s),
@@ -561,17 +566,19 @@ export default class Spaces extends View {
     return shift;
   }
 
-  // grouped-spaces: a drop target only within the dragged space's machine, group and rank (main,
-  // repos, worktrees), the order grouping keeps, so a drop is never undone; and not while that
-  // machine is away. `fresh`: at the drop, against the rows as they would be drawn now.
+  // grouped-spaces: a drop target only among the dragged space's siblings (both top-level, or both
+  // worktrees under one checkout) of its machine, group and rank (main, repos, worktrees), the
+  // order nesting and grouping keep, so a drop is never undone; and not while that machine is
+  // away. Against the rows last drawn; `fresh`: at the drop, as they would be drawn now.
   canDrop(from, w, fresh) {
-    const sp = spaces();
-    if (fresh) this.rowsFor(sp, panes());
-    const source = sp.find((s) => s.id === from), target = sp.find((s) => s.id === w.id);
-    return Boolean(source && target) && (source.machine ?? null) === (target.machine ?? null)
-      && this.groupOf[source.id]?.key === this.groupOf[w.id]?.key
-      && this.groupOf[source.id]?.rank === this.groupOf[w.id]?.rank
-      && isReady(w.machine);
+    if (fresh) this.rowsFor(spaces(), panes());
+    const source = this.drawn.get(from), target = this.drawn.get(w.id);
+    const parent = (r) => (r.tree ? r.g.repo : null);
+    return Boolean(source && target) && (source.w.machine ?? null) === (target.w.machine ?? null)
+      && parent(source) === parent(target)
+      && this.groupOf[from]?.key === this.groupOf[w.id]?.key
+      && this.groupOf[from]?.rank === this.groupOf[w.id]?.rank
+      && isReady(target.w.machine);
   }
 
   orderingDue(now) {
@@ -630,7 +637,8 @@ export default class Spaces extends View {
       const kids = list.filter((k) => nested(k) && k.g.repo === r.g.repo);
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
-    return this.arranged(out); // grouped-spaces:
+    this.drawn = new Map(out.map((r) => [r.w.id, r])); // grouped-spaces:
+    return this.arranged(out);
   }
 
   // The rows, under a header per machine once one isn't this computer.

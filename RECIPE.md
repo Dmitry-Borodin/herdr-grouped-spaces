@@ -40,8 +40,9 @@ for when it saves the order (below).
 - Agent status: rows show it as in Herdr (blocked and done speak up, working and idle stay quiet).
   A folded group shows a `●` when any hidden space is blocked or done.
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
-  drag only drops within the same group and kind (main checkout, other repos, other worktrees)
-  and the same machine, because grouping would put any other drop back, and none on a machine
+  drag only drops within the same group and kind (main checkout, other repos, other worktrees),
+  among rows nested alike (top-level, or worktrees under one checkout) and on the same machine,
+  because nesting or grouping would put any other drop back, and none on a machine
   that is away. At release this is checked again against the sidebar as it would be drawn then.
 - The group order is saved with `space.move`, as Herdr saves worktree nesting, so the numbered
   space shortcuts, next/previous space and other screens follow the sidebar.

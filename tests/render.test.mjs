@@ -222,7 +222,7 @@ test("groups: the active row's place counts headers; a folded group has none", a
   assert.equal(view.activeAt, -1);
 });
 
-test("groups: a drag only targets rows of the same group and rank", async () => {
+test("groups: a drag only targets siblings of the same group and rank", async () => {
   const { view, cx } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
   const items = list(settleRender(view).second);
   view.pressed = "nested";
@@ -235,7 +235,10 @@ test("groups: a drag only targets rows of the same group and rank", async () => 
   assert.equal(view.over, null, "same group, another rank: grouping would undo the drop");
   view.pressed = "main";
   handlers(findById(items[2], "space-tree")).on_mouse_move({}, cx);
-  assert.equal(view.over, "tree");
+  assert.equal(view.over, null, "its own worktree, nested under it: nesting would undo the drop");
+  view.pressed = "notes";
+  handlers(findById(items[7], "space-notes")).on_mouse_move({}, cx);
+  assert.equal(view.over, "notes");
 });
 
 test("groups: the narrow rail draws a thin colored header that folds", async () => {
@@ -684,6 +687,41 @@ test("a clock set back is applied before a new row or a git check is stamped", (
   }
 }));
 
+test("a clock set back right after start still rereads the groups file within the minute", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
+  const reads = env.reads.length;
+  env.files[LOCAL_FILE] = groupsOf("a", "b");
+  clock.now -= 3600000; // before the first render or timer
+  view.render();
+  for (let t = 0; t < 60000; t += 250) { clock.now += 250; view.checkNew(cx); await settle(); }
+  assert.equal(env.reads.length, reads + 1, "one reread within the minute");
+  assert.deepEqual(view.groupFiles[""].state.groups.map((g) => g.id), ["a", "b"]);
+}));
+
+test("a queued git check that starts after a clock set back is not repeated", () => withClock(async () => {
+  const { view, cx, settle } = await mount(Grouped, Array.from({ length: 7 }, (_, k) => at("cloud", `r${k}`)), { machines: READY, git: false });
+  view.render();
+  let resume;
+  const pause = new Promise((r) => { resume = r; });
+  const looks = [];
+  env.exec = async (_p, args, { cwd }) => {
+    if (args.at(-1) === "--show-toplevel") looks.push(cwd);
+    if (cwd === "/r6") return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": `${cwd}/.git` }[args.at(-1)] ?? "0 0"}\n` };
+    await pause; // six at once; the repo at /r6 waits in the queue
+    return { code: 128, stdout: "", stderr: "fatal: not a git repository" };
+  };
+  view.checkNew(cx);
+  assert.equal(looks.length, 6);
+  clock.now -= 3600000;
+  resume();
+  await settle();
+  assert.equal(looks.filter((c) => c === "/r6").length, 1, "/r6 started after the set back");
+  clock.now += 250;
+  view.checkNew(cx);
+  await settle();
+  assert.equal(looks.filter((c) => c === "/r6").length, 1, "not looked at again before the minute's fallback");
+}));
+
 test("after a clock set back the groups file is still read again every minute", () => withClock(async () => {
   const { view, cx, settle } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("b", "a") } });
   clock.now += 1000;
@@ -834,15 +872,40 @@ test("a drop is checked at release against the terminal's folder: a cd into a wo
 
 test("a drop is checked at release against the spaces then: a main checkout closed during the drag", () => withClock(async () => {
   for (const poll of [false, true]) {
-    const spaces = [at("cloud", "b"), at("cloud", "main", { repo: "/main/.git" }), at("cloud", "a", { repo: "/main/.git", linked: true })];
+    const tree = { repo: "/main/.git", linked: true };
+    const spaces = [at("cloud", "b"), at("cloud", "main", { repo: "/main/.git" }), at("cloud", "a", tree), at("cloud", "c", tree)];
     const { view, cx } = await mount(Grouped, spaces, { files: CLOUD_GROUP, machines: READY });
-    const release = dragOnto(view, cx, "cloud/a", "cloud/b"); // a under main shares main's rank with b
+    view.pressed = "cloud/a";
+    handlers(findById(view.render(), "space-cloud/b")).on_mouse_move({}, cx);
+    assert.equal(view.over, null, "a worktree under main is no sibling of b, although they share a rank");
+    const release = dragOnto(view, cx, "cloud/a", "cloud/c");
     env.spaces = env.spaces.filter((s) => s.id !== "cloud/main");
     if (poll) view.checkNew(cx);
-    assert.deepEqual(release(), [], `poll ${poll}: without main, a is a worktree of its own rank`);
+    assert.deepEqual(release(), [{ id: "cloud/a", index: 3 }], `poll ${poll}: without main, a and c are top-level worktrees of one rank`);
     nothingPutBack(view);
   }
 }));
+
+test("a drop is checked at release against nesting: git then puts the dragged row under its target", async () => {
+  const spaces = [at("cloud", "b", { repo: "/b/.git" }), at("cloud", "a")];
+  const files = { [`cloud:${FILE}`]: JSON.stringify({ schema: 1, groups: [{ id: "same", spaces: ["a", "b"] }] }) };
+  const { view, cx, settle, learn } = await mount(Grouped, spaces, { files, machines: READY, git: false });
+  learn([spaces[0]]);
+  let answer;
+  const pending = new Promise((r) => { answer = r; });
+  env.exec = async (_p, args, { cwd }) => {
+    await pending; // a is a worktree of b's repo
+    return { code: 0, stderr: "", stdout: `${{ "--show-toplevel": cwd, "--git-common-dir": "/b/.git" }[args.at(-1)] ?? "0 0"}\n` };
+  };
+  view.checkNew(cx);
+  const release = dragOnto(view, cx, "cloud/a", "cloud/b");
+  answer();
+  await settle();
+  assert.equal(view.groupOf["cloud/a"].rank, view.groupOf["cloud/b"].rank, "nested under b, a shares its rank");
+  assert.deepEqual(release(), [], "but is no longer b's sibling");
+  nothingPutBack(view);
+  assert.deepEqual(order(), ["cloud/b", "cloud/a"]);
+});
 
 test("a drop drawn after another screen reordered the spaces is sent, also after the timer saw the change", () => withClock(async () => {
   const { view, cx } = await mount(Grouped, [at("cloud", "b"), at("cloud", "a"), at("cloud", "c")], { files: CLOUD_GROUP, machines: READY });
