@@ -225,7 +225,7 @@ stale_for_update() {
   mkdir -p "$release/mods/grouped-spaces" "$release/layouts" "${store%/*}"
   while IFS= read -r file; do
     cp -- "$root/mods/grouped-spaces/$file" "$release/mods/grouped-spaces/"
-  done < <(jq -r '.[]' "$root/mods/grouped-spaces/files.json")
+  done < <(jq -r '.[]' "$root/mods/grouped-spaces/files.json" | tr -d '\r') # jq ends lines with CRLF on Windows
   cp -- "$root/layouts/main-grouped.json" "$release/layouts/"
   sed 's/^export const BUILT_FOR = ".*";$/export const BUILT_FOR = "0.0.1";/' "$mod/grouping.js" >"$releases/grouping.js.tmp"
   mv -- "$releases/grouping.js.tmp" "$mod/grouping.js"
