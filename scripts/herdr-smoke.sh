@@ -279,15 +279,18 @@ if [ -d "$grouped_mod" ]; then
   # The gallery picture: the sidebar and the start of the terminal, from the real window.
   "$node" "$ROOT/scripts/png-tool.mjs" crop "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
   # The narrow rail: the sidebar resized as its own fold button does. Each group header is then a
-  # flat bar in its color, 12x3 px, where the open sidebar draws a 9x9 square: the bar's shape tells
-  # the rail from a sidebar that stayed open (or a stale frame).
+  # flat bar in its color, 12x3 px (about 32 pixels), where the open sidebar draws a 9x9 square: the
+  # bar's shape tells the rail from a sidebar that stayed open (or a stale frame), and its area from a
+  # stray line or scattered pixels.
   if result="$(do_cmd layout.resize '{"id":"sidebar","px":44}' 2>&1)"; then
     sleep 2
     with_timeout 20 "$app" shot "$(native_path "$out/shot-main-grouped-rail.png")" >/dev/null
     rail_marks="$("$node" "$ROOT/scripts/png-tool.mjs" size "$out/shot-main-grouped-rail.png" 0 70 80 310 "$acme_color" "$website_color")"
-    printf 'Group mark sizes on the rail (width, height): %s\n' "$rail_marks"
-    if ! jq -e 'all(.[]; . != null and .[0] >= 8 and .[1] <= 4)' <<<"$rail_marks" >/dev/null; then
-      annotate error "$grouped_mod/spaces.js" "the rail does not show group bars (mark sizes: $rail_marks)"
+    rail_pixels="$("$node" "$ROOT/scripts/png-tool.mjs" count "$out/shot-main-grouped-rail.png" 0 70 80 310 "$acme_color" "$website_color")"
+    printf 'Group marks on the rail: sizes (width, height) %s, pixels %s\n' "$rail_marks" "$rail_pixels"
+    if ! jq -e 'all(.[]; . != null and .[0] >= 8 and .[1] <= 4)' <<<"$rail_marks" >/dev/null ||
+      ! jq -e 'all(.[]; . >= 20)' <<<"$rail_pixels" >/dev/null; then
+      annotate error "$grouped_mod/spaces.js" "the rail does not show group bars (mark sizes: $rail_marks, pixels: $rail_pixels)"
       failures=$((failures + 1))
     fi
   else

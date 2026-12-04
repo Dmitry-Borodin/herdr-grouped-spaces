@@ -41,16 +41,19 @@ commit="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
 
 # The inventory: every file of the shipped sheet-side mod at that commit, and the main layout.
 # Listed in full first, so a failed listing never passes for a short one.
-declare -A upstream=([layouts/main.json]=defaults/layouts/main.json)
-git -C "$src" ls-tree "$commit" "$SHEET/" >"$staging/listing" || die "cannot list $SHEET at v$new"
+LAYOUT=defaults/layouts/main.json
+declare -A upstream=()
+git -C "$src" ls-tree "$commit" "$SHEET/" "$LAYOUT" >"$staging/listing" || die "cannot list $SHEET and $LAYOUT at v$new"
 while IFS=$'\t' read -r meta from; do
   # <mode> <type> <object>: only regular files (a symlink is a blob too, mode 120000).
   case "$meta" in
-    '100644 blob '* | '100755 blob '*) upstream[sheet-side/${from##*/}]="$from" ;;
+    '100644 blob '* | '100755 blob '*) ;;
     *) die "$from in v$new is not a regular file ($meta); extend rebase-herdr.sh" ;;
   esac
+  if [ "$from" = "$LAYOUT" ]; then upstream[layouts/main.json]="$from"; else upstream[sheet-side/${from##*/}]="$from"; fi
 done <"$staging/listing"
 [ -n "${upstream[sheet-side/main.js]:-}" ] || die "v$new has no $SHEET/main.js"
+[ -n "${upstream[layouts/main.json]:-}" ] || die "v$new has no $LAYOUT"
 files='{}'
 for path in "${!upstream[@]}"; do
   mkdir -p "$staging/base/$(dirname "$path")"
@@ -118,8 +121,8 @@ status=0
 for base in "base/$new"/sheet-side/*.js; do
   file="${base##*/}" ours="mods/grouped-spaces/${base##*/}"
   if [ ! -e "$ours" ]; then
+    copied+=("$ROOT/$ours") # before the copy, so a partial one is listed too
     cp -- "$base" "$ours"
-    copied+=("$ROOT/$ours")
     annotate notice "$ours" "new in Herdr $new; copied as shipped"
     continue
   fi
