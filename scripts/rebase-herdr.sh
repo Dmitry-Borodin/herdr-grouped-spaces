@@ -86,6 +86,9 @@ if [ "$(printf '%s\n%s\n' "$core_min" "$core" | sort -V | head -n1)" != "$core_m
   annotate warning .herdr-version "app $new needs core >= $core_min; update the core line (scripts/herdr-install.sh pin)"
 fi
 
+# The mod says which release it is built for.
+sed -i "s/^export const BUILT_FOR = \".*\";\$/export const BUILT_FOR = \"$new\";/" mods/grouped-spaces/grouping.js
+
 # The provenance headers of the changed copies name the base they were derived from.
 for file in mods/grouped-spaces/*.js; do
   grep -q "^// Derived from Herdr $old " "$file" || continue

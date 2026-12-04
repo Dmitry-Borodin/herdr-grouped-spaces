@@ -33,6 +33,7 @@ bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
 scripts/herdr-check.sh "$bin/herdr-app"           # herdr-app check on each mod
 scripts/herdr-smoke.sh "$bin"                     # real window on Xvfb, each layout loads cleanly
 scripts/herdr-remote-smoke.sh "$bin"              # the same window with a remote machine (Docker)
+scripts/herdr-upgrade-smoke.sh origin/master       # update from master's release, mod and layout
 ```
 
 `herdr-smoke.sh` needs `git` and Node.js, and on Linux `Xvfb` and a Vulkan driver (Mesa
@@ -45,6 +46,16 @@ that `preview.png` to the repository root when the sidebar's look changes.
 `herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) runs the same checks on a
 throwaway container added as a remote machine over ssh, including the fallback with an invalid
 file; output lands in `.build/herdr-remote/`.
+
+`herdr-upgrade-smoke.sh FROM_REV` (Linux, needs what the remote smoke needs plus `xdotool`) takes
+the update path: the base revision's pinned app and core with its mod and layout (its own
+`install.sh`), a remote machine, a groups file on each machine, and this computer and a group
+folded by clicks; then this checkout's app and core in the same Herdr home with the old mod (a
+screenshot, judged only by the window coming up), then this checkout's `install.sh`: the groups,
+the folds and the remote machine, still on the old core, must show. It stops with a notice when
+both revisions pin the same release. The `Herdr upgrade` workflow runs it on pull requests that
+change `.herdr-version`, from the base branch, and by hand (`from` input). Output lands in
+`.build/herdr-upgrade/`.
 
 The Herdr scripts use a throwaway home, so they never touch your own Herdr setup or keys.
 

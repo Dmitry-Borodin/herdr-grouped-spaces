@@ -4,7 +4,8 @@
 //   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
 //   - the mod holds a copy of every shipped sheet-side .js file in the pinned base, plus grouping.js
 //     and mod.json, and nothing else;
-//   - grouping.js has no imports (it runs unchanged in Node and Herdr);
+//   - grouping.js has no imports (it runs unchanged in Node and Herdr), and its BUILT_FOR is the app
+//     version .herdr-version pins;
 //   - least privilege: each copied file mentions exec, hc, fetch and writeTextFile exactly as often
 //     as its shipped base, and grouping.js not at all. Counted in the raw text, comments and
 //     strings included: no lexer to fool, so a comment naming one is rephrased. Only spaces.js
@@ -53,6 +54,8 @@ if (version) {
 // grouping.js stays import-free.
 const grouping = read(`${MOD}/grouping.js`);
 if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}/grouping.js`, "must not import anything");
+const builtFor = [...grouping.matchAll(/^export const BUILT_FOR = "([^"]*)";$/gm)].map((m) => m[1]);
+if (version && builtFor.join() !== version) problem(`${MOD}/grouping.js`, `BUILT_FOR is ${builtFor.join(", ") || "missing"}; .herdr-version pins app ${version}`);
 
 // Least privilege, counted in the raw text.
 const RAW = "privileged names are counted in raw text, comments included; rephrase the comment";

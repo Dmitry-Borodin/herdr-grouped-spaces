@@ -4,19 +4,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-// Lint a fresh copy with `extra` appended to the named mod file; -> { status, output }.
+// Lint a fresh copy with `extra` appended to the named mod file (a function: its text rewritten);
+// -> { status, output }.
 function lintWith(file, extra) {
   const dir = mkdtempSync(join(tmpdir(), "lint-test-"));
   try {
     for (const path of ["base", "layouts", "mods", "scripts", ".herdr-version"]) cpSync(join(root, path), join(dir, path), { recursive: true });
-    if (file) appendFileSync(join(dir, "mods/grouped-spaces", file), extra);
+    const path = file && join(dir, "mods/grouped-spaces", file);
+    if (typeof extra === "function") writeFileSync(path, extra(readFileSync(path, "utf8")));
+    else if (file) appendFileSync(path, extra);
     const r = spawnSync(process.execPath, [join(dir, "scripts/lint.mjs")], { encoding: "utf8" });
     return { status: r.status, output: r.stdout + r.stderr };
   } finally {
@@ -77,6 +80,12 @@ for (const [name, [file, extra, message]] of Object.entries(READS)) {
     assert.match(r.output, message);
   });
 }
+
+test("lint fails when grouping.js is built for another app version than the pin", () => {
+  const r = lintWith("grouping.js", (text) => text.replace(/^export const BUILT_FOR = ".*";$/m, 'export const BUILT_FOR = "0.0.1";'));
+  assert.equal(r.status, 1, r.output);
+  assert.match(r.output, /grouping\.js: BUILT_FOR is 0\.0\.1; \.herdr-version pins app \d/);
+});
 
 test("lint fails on an unmarked change in a copied file", () => {
   const r = lintWith("sidebar.js", "\nconst unmarked = 1;\n");
