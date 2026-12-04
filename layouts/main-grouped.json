@@ -261,10 +261,7 @@
               },
               "min": 90,
               "content": {
-                "mod": "grouped-spaces",
-                "props": {
-                  "part": "spaces"
-                }
+                "mod": "grouped-spaces"
               }
             },
             {

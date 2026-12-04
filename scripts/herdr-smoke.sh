@@ -9,7 +9,8 @@
 # (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
 # the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
-# headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
+# headers' dot colors must show in the grouped screenshot only, and again once the sidebar is
+# resized to the narrow rail. preview.png is cut from the grouped window before that.
 # On Windows the groups file names the same folders in their Windows form.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
@@ -277,6 +278,21 @@ if [ -d "$grouped_mod" ]; then
   fi
   # The gallery picture: the sidebar and the start of the terminal, from the real window.
   "$node" "$ROOT/scripts/png-tool.mjs" crop "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
+  # The narrow rail: the sidebar resized as its own fold button does. Each group header is then a
+  # 3 px bar in its color, 12 px wide (about 32 pixels); fewer means the rail draws no group marks.
+  if result="$(do_cmd layout.resize '{"id":"sidebar","px":44}' 2>&1)"; then
+    sleep 2
+    with_timeout 20 "$app" shot "$(native_path "$out/shot-main-grouped-rail.png")" >/dev/null
+    rail_pixels="$("$node" "$ROOT/scripts/png-tool.mjs" count "$out/shot-main-grouped-rail.png" 0 70 80 310 "$acme_color" "$website_color")"
+    printf 'Group mark pixels on the rail: %s\n' "$rail_pixels"
+    if ! jq -e 'all(.[]; . >= 20)' <<<"$rail_pixels" >/dev/null; then
+      annotate error "$grouped_mod/spaces.js" "group headers are not drawn on the rail (mark pixels: $rail_pixels)"
+      failures=$((failures + 1))
+    fi
+  else
+    annotate error '' "layout.resize of the sidebar failed: $result"
+    failures=$((failures + 1))
+  fi
 fi
 
 for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do

@@ -53,7 +53,7 @@ shipped layouts are read-only, so installing the mod alone changes nothing.
 
 With your own layout instead: copy `mods/grouped-spaces/` into Herdr's `mods/` and, in your
 layout, set `content.mod` of the block that shows `sheet-side` with `"part": "spaces"` to
-`grouped-spaces`, keeping its `props`.
+`grouped-spaces` (its `props` may go: the mod shows the spaces part by default).
 
 ### With the Herdr agent
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Move Grouped Spaces to another Herdr release: fetch that tag's shipped files listed in the old
-# base's SOURCE.json (the sheet-side mod and the main layout), plus any sheet-side file they newly
-# import, into base/<version>/ (with SOURCE.json); 3-way merge the shipped changes into each copy
-# in mods/grouped-spaces/ (git merge-file --diff3), regenerate layouts/main-grouped.json and bump
-# .herdr-version and the README. Conflicts are left in the mod's files with diff3 markers.
+# Move Grouped Spaces to another Herdr release: fetch that tag's shipped sheet-side mod (every file
+# in defaults/mods/sheet-side/) and main layout into base/<version>/ (with SOURCE.json); 3-way merge
+# the shipped changes into each copy in mods/grouped-spaces/ (git merge-file --diff3), copy files
+# new upstream, drop copies of removed ones, regenerate layouts/main-grouped.json and bump
+# .herdr-version and the README. Conflicts are left in the mod's files with diff3 markers; a file
+# removed upstream that has local hooks is a conflict too.
 #
 #   scripts/rebase-herdr.sh <version>     e.g. 0.1.19
 set -euo pipefail
@@ -13,7 +14,7 @@ cd "$ROOT"
 # shellcheck source=scripts/lib.sh
 . scripts/lib.sh
 UPSTREAM=https://github.com/herdrdev/herdr-app
-RAW=https://raw.githubusercontent.com/herdrdev/herdr-app
+SHEET=defaults/mods/sheet-side
 new="${1:?usage: rebase-herdr.sh <version>}"
 [[ "$new" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "unexpected version '$new'"
 for tool in git jq node curl sha256sum; do command -v "$tool" >/dev/null || die "requires $tool"; done
@@ -29,34 +30,33 @@ fetch() {
     --retry 5 --retry-all-errors --connect-timeout 20 --max-time 120 "$@"
 }
 
-commit="$(git ls-remote "$UPSTREAM" "refs/tags/v$new^{}" "refs/tags/v$new" | awk 'NR == 1 || /\^\{\}$/ { c = $1 } END { print c }')"
-[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "no tag v$new in $UPSTREAM"
-
 staging="$(mktemp -d)"
 trap 'rm -rf -- "$staging"' EXIT
-# The files the old base holds (base path -> upstream path), and any sheet-side file a fetched one
-# imports that is not among them yet (a new upstream module the mod's copy needs).
-declare -A upstream=()
-while IFS=$'\t' read -r path from; do upstream[$path]="$from"; done < <(jq -r '.files | to_entries[] | "\(.key)\t\(.value.upstream)"' "base/$old/SOURCE.json")
-[ -n "${upstream[sheet-side/main.js]:-}" ] || die "base/$old/SOURCE.json lists no sheet-side/main.js"
+# The tag's commit alone (a shallow fetch, about 13 MB at v0.1.20).
+src="$staging/upstream.git"
+git init -q --bare "$src"
+git -C "$src" fetch -q --depth 1 "$UPSTREAM" "refs/tags/v$new" || die "cannot fetch tag v$new from $UPSTREAM"
+commit="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "no tag v$new in $UPSTREAM"
+
+# The inventory: every file of the shipped sheet-side mod at that commit, and the main layout.
+declare -A upstream=([layouts/main.json]=defaults/layouts/main.json)
+while IFS=$'\t' read -r meta from; do
+  [ "${meta#* blob }" != "$meta" ] || die "$from in v$new is not a plain file; extend rebase-herdr.sh"
+  upstream[sheet-side/${from##*/}]="$from"
+done < <(git -C "$src" ls-tree "$commit" "$SHEET/")
+[ -n "${upstream[sheet-side/main.js]:-}" ] || die "v$new has no $SHEET/main.js"
 files='{}'
-queue=("${!upstream[@]}")
-while [ ${#queue[@]} -gt 0 ]; do
-  path="${queue[0]}" queue=("${queue[@]:1}")
-  mkdir -p "$staging/$(dirname "$path")"
-  fetch "$RAW/$commit/${upstream[$path]}" --output "$staging/$path" || die "v$new has no ${upstream[$path]}"
-  sum="$(sha256sum "$staging/$path" | cut -d' ' -f1)"
+for path in "${!upstream[@]}"; do
+  mkdir -p "$staging/base/$(dirname "$path")"
+  git -C "$src" show "$commit:${upstream[$path]}" >"$staging/base/$path" || die "cannot read ${upstream[$path]} at v$new"
+  sum="$(sha256sum "$staging/base/$path" | cut -d' ' -f1)"
   files="$(jq --arg p "$path" --arg u "${upstream[$path]}" --arg s "$sum" '.[$p] = {upstream: $u, sha256: $s}' <<<"$files")"
-  case "$path" in sheet-side/*.js) ;; *) continue ;; esac
-  while read -r dep; do
-    if [ -z "$dep" ] || [ -n "${upstream[sheet-side/$dep]:-}" ]; then continue; fi
-    upstream[sheet-side/$dep]="defaults/mods/sheet-side/$dep"
-    queue+=("sheet-side/$dep")
-  done < <(sed -n 's/^import .* from "\.\/\([A-Za-z0-9_-]*\.js\)";$/\1/p' "$staging/$path")
 done
 jq -n --arg repo "$UPSTREAM" --arg tag "v$new" --arg commit "$commit" --argjson files "$files" \
-  '{repository: $repo, tag: $tag, commit: $commit, license: "Apache-2.0", files: ($files | to_entries | sort_by(.key) | from_entries)}' >"$staging/SOURCE.json"
-mv -- "$staging" "base/$new"
+  '{repository: $repo, tag: $tag, commit: $commit, license: "Apache-2.0", files: ($files | to_entries | sort_by(.key) | from_entries)}' >"$staging/base/SOURCE.json"
+mv -- "$staging/base" "base/$new"
+rm -rf -- "$staging"
 # From here on a failure leaves base/$new behind, and a rerun refuses while it exists.
 trap 'status=$?; [ "$status" -eq 0 ] || printf "rebase-herdr.sh: stopped; remove base/%s and restore the files above (git checkout -- mods layouts .herdr-version README.md) before a rerun\n" "$new" >&2' EXIT
 printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "$new"
@@ -90,8 +90,10 @@ for file in mods/grouped-spaces/*.js; do
     -e "s|^// (github.com/herdrdev/herdr-app, commit [0-9a-f]*, Apache-2.0).|// (github.com/herdrdev/herdr-app, commit ${commit:0:8}, Apache-2.0).|" \
     "$file"
 done
-# Only the provenance table names the base version.
-sed -i "/^| \`\(base\/\|mods\/grouped-spaces\/\|layouts\/main-grouped.json\)/s/${old//./\\.}/$new/g" README.md
+# Only the provenance table names the base version and its commit.
+sed -i -e "/^| \`\(base\/\|mods\/grouped-spaces\/\|layouts\/main-grouped.json\)/s/${old//./\\.}/$new/g" \
+  -e "/^| \`base\//s|herdrdev/herdr-app@[0-9a-f]*](https://github.com/herdrdev/herdr-app/tree/[0-9a-f]*)|herdrdev/herdr-app@${commit:0:8}](https://github.com/herdrdev/herdr-app/tree/$commit)|" \
+  README.md
 
 node scripts/make-layout.mjs "$new"
 
@@ -121,10 +123,20 @@ for base in "base/$new"/sheet-side/*.js; do
     status=$((status + conflicts))
   fi
 done
-for ours in mods/grouped-spaces/*.js; do
-  file="${ours##*/}"
-  [ "$file" = grouping.js ] || [ -e "base/$new/sheet-side/$file" ] ||
-    annotate warning "$ours" "Herdr $new no longer ships sheet-side/$file; remove it if nothing imports it"
+# A file Herdr no longer ships: an unchanged copy goes with it; one with hooks is a conflict.
+for old_base in "base/$old"/sheet-side/*.js; do
+  file="${old_base##*/}" ours="mods/grouped-spaces/${old_base##*/}"
+  if [ -e "base/$new/sheet-side/$file" ] || [ ! -e "$ours" ]; then continue; fi
+  if cmp -s "$old_base" "$ours"; then
+    rm -- "$ours"
+    annotate notice "$ours" "Herdr $new no longer ships sheet-side/$file; removed the unchanged copy"
+  else
+    annotate error "$ours" "Herdr $new no longer ships sheet-side/$file, but the copy has grouped-spaces: hooks; move them, then remove the file"
+    status=$((status + 1))
+  fi
+done
+for extra in "base/$new"/sheet-side/*; do
+  case "${extra##*/}" in *.js | mod.json) ;; *) annotate warning "$extra" "shipped beside the mod's code; copy it into mods/grouped-spaces/ if the mod uses it" ;; esac
 done
 cmp -s "base/$old/sheet-side/mod.json" "base/$new/sheet-side/mod.json" ||
   annotate warning mods/grouped-spaces/mod.json "the shipped sheet-side/mod.json changed; compare it with ours"

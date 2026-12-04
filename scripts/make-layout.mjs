@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Build layouts/main-grouped.json from the pristine shipped main layout in base/<version>/:
-// the `spaces` block shows the grouped-spaces mod instead of the shipped sheet-side (its props, the
-// `spaces` part, kept), and cloned_from records the source, as Herdr's own layout.clone does.
-// Everything else stays as shipped.
+// the `spaces` block shows the grouped-spaces mod instead of the shipped sheet-side's `spaces` part,
+// and cloned_from records the source, as Herdr's own layout.clone does. Everything else stays as
+// shipped.
 //
 //   node scripts/make-layout.mjs [--check] [version]   version: default the app in .herdr-version
 import { readFileSync, writeFileSync } from "node:fs";
@@ -25,10 +25,14 @@ export function makeLayout(version) {
   let found = 0;
   const visit = (node) => {
     if (node?.id === "spaces") {
-      if (node.content?.mod !== SHIPPED_MOD || node.content?.props?.part !== "spaces") {
-        throw new Error(`base ${version}: node "spaces" does not show the ${SHIPPED_MOD} mod's spaces part`);
+      if (node.content?.mod !== SHIPPED_MOD || JSON.stringify(node.content?.props) !== '{"part":"spaces"}') {
+        throw new Error(`base ${version}: node "spaces" does not show the ${SHIPPED_MOD} mod's spaces part (props {"part":"spaces"})`);
       }
       node.content.mod = "grouped-spaces";
+      // Without props: Herdr keys a mod's store by its name and props, and main-grouped's block had
+      // none before Herdr 0.1.19, so folds and reconnects saved then stay. The mod draws the
+      // spaces part when props has no part.
+      delete node.content.props;
       found++;
     }
     for (const child of node?.children ?? []) visit(child);

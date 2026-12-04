@@ -7,8 +7,8 @@
 //   - grouping.js has no imports (it runs unchanged in Node and Herdr);
 //   - least privilege: each copied file mentions exec, hc, fetch and writeTextFile exactly as often
 //     as its shipped base, and grouping.js not at all. Counted in the raw text, comments and
-//     strings included: no lexer to fool, so a comment naming one is rephrased. The only file
-//     reads are the two groups file reads in spaces.js;
+//     strings included: no lexer to fool, so a comment naming one is rephrased. Only spaces.js
+//     may import the file reader, and mention it only in its import and the two groups file reads;
 //   - every hunk that differs from the base carries a "grouped-spaces:" marker.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -56,11 +56,11 @@ if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}
 
 // Least privilege, counted in the raw text.
 const RAW = "privileged names are counted in raw text, comments included; rephrase the comment";
-const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
 // Every mention, not only calls: an alias (const run = exec) would hide a call.
 const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
-// The herdr API a file can reach: its base's imports plus at most readTextFile and home, under
+// The herdr API a file can reach: its base's imports, plus readTextFile and home in READER only, under
 // their own names, and no way around static imports.
+const READER = "spaces.js";
 const EXTRA = new Set(["readTextFile", "home"]);
 const herdrImports = (text) => {
   const names = new Set();
@@ -99,13 +99,13 @@ for (const file of jsFiles.filter((f) => shipped.includes(f))) {
     const added = hunk.split("\n").filter((l) => l.startsWith("+")).join("\n");
     if (!added.includes("grouped-spaces:")) problem(ours, `change at ${where} has no "grouped-spaces:" marker`);
   }
-  const expected = new Set([...herdrImports(base), ...EXTRA]);
+  const expected = new Set([...herdrImports(base), ...(file === READER ? EXTRA : [])]);
   const actual = herdrImports(text);
   const renamed = [...actual].filter((n) => /\sas\s/.test(n));
   if (renamed.length) problem(ours, `renames herdr imports: ${renamed.join(", ")}`);
   const extra = [...actual].filter((n) => !expected.has(n));
   const missing = [...herdrImports(base)].filter((n) => !actual.has(n));
-  if (extra.length) problem(ours, `imports from "herdr" beyond the base plus readTextFile and home: ${extra.join(", ")}`);
+  if (extra.length) problem(ours, `imports from "herdr" beyond the base${file === READER ? " plus readTextFile and home" : ""}: ${extra.join(", ")}`);
   if (missing.length) problem(ours, `does not import from "herdr": ${missing.join(", ")}`);
   const sources = [...importSources(text)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js");
   if (sources.length) problem(ours, `imports modules the base does not: ${sources.join(", ")}`);
@@ -120,13 +120,16 @@ for (const file of jsFiles) {
   if (/\bglobalThis\b/.test(text)) problem(`${MOD}/${file}`, "must not reach globalThis");
 }
 for (const name of PRIVILEGED) if (uses(grouping, name)) problem(`${MOD}/grouping.js`, `must not use ${name} (${RAW} if it is one)`);
-// Every read is of the groups file: the only readTextFile( calls in the mod are these two, in spaces.js.
-const READER = "spaces.js";
+// Every read is of the groups file: READER mentions the reader only in its import and these two
+// calls (any other mention, an alias or an argument, could read more), and no other file at all.
 const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(/\\/+$/, \"\")}/${FILE}`)"];
 const reader = jsFiles.includes(READER) ? read(`${MOD}/${READER}`) : "";
 for (const call of READS) if (!reader.includes(call)) problem(`${MOD}/${READER}`, `expected the groups file read ${call}`);
-const reads = jsFiles.reduce((n, file) => n + count(read(`${MOD}/${file}`), "readTextFile"), 0);
-if (reads !== READS.length) problem(MOD, `expected ${READS.length} readTextFile( calls (the groups file here and remote, in ${READER}), found ${reads}`);
+const mentions = uses(reader, "readTextFile");
+if (mentions !== READS.length + 1) problem(`${MOD}/${READER}`, `mentions readTextFile ${mentions} times; expected ${READS.length + 1}: its import and the groups file reads here and remote`);
+for (const file of jsFiles.filter((f) => f !== READER)) {
+  if (uses(read(`${MOD}/${file}`), "readTextFile")) problem(`${MOD}/${file}`, `must not mention readTextFile: only ${READER} reads the groups file`);
+}
 
 if (problems.length) {
   for (const p of problems) console.error(p);

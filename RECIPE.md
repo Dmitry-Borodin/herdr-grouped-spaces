@@ -43,8 +43,10 @@ saved and which drags are allowed differ (below).
 
 - Click a group header to fold or unfold it. Folds are remembered per screen (`localStorage`
   `groups.folded`), not shared with other screens.
-- Agent status: rows show it as in Herdr (blocked and done speak up, working and idle stay quiet).
-  A folded group shows a `●` when any hidden space is blocked or done.
+- Agent status, as in Herdr 0.1.20: the open sidebar's space rows do not show it; the Agents list
+  does, and on the narrow rail each space cell has a `●` when blocked or done (working and idle
+  stay quiet). A folded group header in the open sidebar shows a `●` when any hidden space is
+  blocked or done.
 - Click a row to show the space, right-click for its menu, drag to reorder: as in Herdr, except a
   drag only drops within the same group and kind (main checkout, other repos, other worktrees),
   among rows nested alike (top-level, or worktrees under one checkout) and on the same machine,
@@ -69,8 +71,9 @@ saved and which drags are allowed differ (below).
 ## Built from
 
 - `layouts/main-grouped.json`: Herdr's `main` layout, unchanged except node `spaces` (shipped:
-  `{"mod": "sheet-side", "props": {"part": "spaces"}}`), whose `content.mod` is `grouped-spaces`
-  with its `props` kept, plus `cloned_from: {name: "main", version}`. Built by
+  `{"mod": "sheet-side", "props": {"part": "spaces"}}`), which becomes `{"mod": "grouped-spaces"}`
+  without `props` (the copied `main.js` draws the spaces part when no part is given), plus
+  `cloned_from: {name: "main", version}`. Built by
   `scripts/make-layout.mjs` from the pristine copy in `base/<version>/layouts/main.json`.
 - `mods/grouped-spaces/`: a copy of every `.js` file of Herdr's shipped `sheet-side` mod
   (`base/<version>/sheet-side/`), so `main.js` draws the `spaces` part exactly as Herdr does.
@@ -108,6 +111,10 @@ saved and which drags are allowed differ (below).
 
 - Shipped layouts and mods are read-only and replaced on start, and `sheet-side` is
   `place: none`: you must ship a layout clone that points the `spaces` block at the new mod.
+- Herdr keys a mod's local store by its name and props (`data/<mod>/store.json` without props).
+  `main-grouped`'s block had no props before Herdr 0.1.19, so it still has none: with
+  `{"part": "spaces"}` an upgrade would open a new, empty store and lose saved folds and
+  reconnects.
 - Since Herdr 0.1.19 the `main` layout no longer uses the old `spaces` mod (still shipped); the
   list lives in `sheet-side/spaces.js`, and `main.js` imports every other `sheet-side` file, so
   the mod carries them all.

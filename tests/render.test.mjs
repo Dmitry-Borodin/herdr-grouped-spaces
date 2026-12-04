@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { pinnedVersion } from "../scripts/make-layout.mjs";
+import { makeLayout, pinnedVersion } from "../scripts/make-layout.mjs";
 
 register("./fixtures/stubs/hooks.mjs", import.meta.url);
 const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./fixtures/stubs/env.mjs");
@@ -222,6 +222,32 @@ test("groups: folding hides members, shows a count and attention, and is kept pe
   assert.equal(again.view.groupsFolded.has('[null,"tools"]'), true);
   handlers(list(again.view.render())[0]).on_click({}, cx);
   assert.deepEqual(JSON.parse(store.map.get("groups.folded")).sort(), ['[null,"acme"]', '[null,"tools"]']);
+});
+
+// Herdr keys a mod's local store by mod name and props (src/mods.rs, mod_store_path): no props is
+// data/<mod>/store.json, any props a store-<hash>.json beside it.
+const storeFile = (content) => `data/${content.mod}/${content.props == null ? "store.json" : "store-<hash of props>.json"}`;
+
+test("upgrade from 0.1.18: main-grouped keeps its store, and the folds and reconnects saved there show", async () => {
+  // Before Herdr 0.1.19, main-grouped's spaces block was {"mod": "grouped-spaces"}.
+  const find = (node) => (node?.id === "spaces" ? node : (node?.children ?? []).map(find).find(Boolean));
+  const now = find(JSON.parse(makeLayout(pinnedVersion()))).content;
+  assert.equal(storeFile(now), storeFile({ mod: "grouped-spaces" }));
+  // That store as 0.1.18 left it, opened by the new mod with the layout's props (none).
+  const store = storage({
+    "groups.folded": JSON.stringify(['[null,"tools"]']),
+    "machines.folded": JSON.stringify(["cloud"]),
+    "machines.reconnecting": JSON.stringify({ desk: { machine: { name: "desk", target: "desk" }, removed: true } }),
+  });
+  const spaces = [...LOCAL, { id: "cloud/r", folder: "/r", machine: "cloud" }];
+  const machines = [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }];
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS }, store, machines });
+  assert.equal(env.props, null);
+  const tree = settleRender(view).second;
+  assert.deepEqual(texts(findById(tree, 'group-[null,"tools"]')), ["tools", "●", "1"], "the group fold");
+  assert.ok(findById(tree, "machine-cloud"));
+  assert.equal(findById(tree, "space-cloud/r"), null, "the machine fold");
+  assert.ok(findById(tree, "machine-desk"), "the reconnect in progress");
 });
 
 test("groups: the active row's place counts headers; a folded group has none", async () => {
