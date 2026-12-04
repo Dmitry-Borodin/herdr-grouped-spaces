@@ -12,7 +12,7 @@ const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = 
 const { default: Base } = await import(`../base/${pinnedVersion()}/sheet-side/main.js`);
 const { default: Grouped } = await import("../mods/grouped-spaces/main.js");
 const { SpaceList } = await import("../mods/grouped-spaces/spaces.js");
-const { FILE, parseGroups } = await import("../mods/grouped-spaces/grouping.js");
+const { BUILT_FOR, FILE, parseGroups } = await import("../mods/grouped-spaces/grouping.js");
 
 const LOCAL_FILE = `/home/test/${FILE}`;
 const { NEVER } = await import("./fixtures/stubs/herdr.mjs");
@@ -188,6 +188,24 @@ test("groups: a skipped group leaves the others grouped, and the note lists it",
   assert.equal(noteText(second), `This computer: ~/${FILE}: some groups are not shown:\n`
     + "groups[1]: skipped, its id does not match [A-Za-z0-9._-]{1,64}\n"
     + 'groups[2]: skipped, id "acme" is already used by groups[0]');
+});
+
+test("the note says when the mod is built for another Herdr release; grouping keeps working", async () => {
+  const STALE = `Grouped Spaces is built for Herdr ${BUILT_FOR}, but this is Herdr 0.0.1. Update Herdr and run ./update.sh in its checkout.`;
+  const cases = [
+    [{ app: {} }, GROUPS, null], // the running version is not known
+    [{ app: { version: BUILT_FOR } }, GROUPS, null],
+    [{ app: { version: "0.0.1" } }, GROUPS, STALE],
+    [{ app: { version: "0.0.1" } }, undefined, `${STALE}\n\nNo groups file. Spaces are grouped by ~/${FILE} on their machine.`],
+  ];
+  for (const [updates, file, note] of cases) {
+    const { view } = await mount(Grouped, LOCAL, { files: file ? { [LOCAL_FILE]: file } : {} });
+    env.updates = updates;
+    const { second } = settleRender(view);
+    assert.equal(noteText(second), note);
+    if (file) assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
+    if (file) assert.ok(findById(second, 'group-[null,"acme"]'));
+  }
 });
 
 test("an unreadable file: no groups and Herdr's error at first; later the last good groups stay", async () => {

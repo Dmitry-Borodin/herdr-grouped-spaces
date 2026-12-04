@@ -108,7 +108,7 @@ export default class SheetSide extends View {
     const searchRow = mac && !narrow && !window()?.fullscreen;
     const allSpaces = spaces();
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
-    const note = narrow ? null : this.spaces.groupsNote(t); // grouped-spaces:
+    const note = narrow ? null : this.spaces.groupsNote(t, updates().app.version); // grouped-spaces:
     const active = allSpaces.find(s => s.active)?.id;
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
       this.revealed = active;

@@ -26,7 +26,7 @@ export const keys = () => [];
 export const agents = () => [];
 export const terminals = () => [];
 export const focused = () => null;
-export const updates = () => ({ app: {} });
+export const updates = () => env.updates ?? { app: {} };
 export const setAgentOrder = () => {};
 export const closeOverlay = () => {};
 export const hc = async (args) => { env.privileged.push(["hc", args]); return { code: 0, stdout: '{"machines":[]}', stderr: "" }; };

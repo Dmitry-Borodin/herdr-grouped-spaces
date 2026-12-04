@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { decode, encode, crop, count, ink, size } from "../scripts/png-tool.mjs";
+import { decode, encode, crop, count, ink, size, bounds } from "../scripts/png-tool.mjs";
 
 // image(width, height, paint): an RGBA image, paint(x, y) -> [r, g, b] or undefined (background).
 function image(width, height, paint = () => undefined) {
@@ -35,8 +35,9 @@ test("ink survives a PNG round trip, as with real screenshots", () => {
   assert.deepEqual(count(back, ["#3b6fd8"]), { "#3b6fd8": 2 });
 });
 
-test("size gives the extent of each color's pixels, null when absent", () => {
+test("size and bounds give the extent of each color's pixels, null when absent", () => {
   const bar = image(20, 10, (x, y) => (x >= 3 && x < 15 && y >= 4 && y < 7 ? [59, 111, 216] : undefined));
   assert.deepEqual(size(decode(encode(bar)), ["#3b6fd8", "#2f9e6e"]), { "#3b6fd8": [12, 3], "#2f9e6e": null });
   assert.deepEqual(size(crop(bar, 0, 0, 10, 10), ["#3b6fd8"]), { "#3b6fd8": [7, 3] });
+  assert.deepEqual(bounds(bar, ["#3b6fd8", "#2f9e6e"]), { "#3b6fd8": [3, 4, 12, 3], "#2f9e6e": null });
 });

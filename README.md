@@ -93,9 +93,20 @@ the two copied items removes the mod.
 
 ### Updating
 
-Herdr never updates installed copies. `git pull`, then run `./install.sh` again; it replaces its
-own earlier copy. Asking the agent to "add" the layout again may install a renamed second copy, so
-ask it to replace the existing `grouped-spaces` and `main-grouped` files instead.
+Update herdr-core at any time. Update the Herdr app, then the mod at once: the mod is a copy of
+the app's sidebar, built for the app release in [`.herdr-version`](.herdr-version). Herdr never
+updates installed copies; from the checkout:
+
+```sh
+./update.sh
+```
+
+It runs `git pull --ff-only`, then `./install.sh`, which replaces its own earlier copy. When the
+running app is another release than the mod is built for, the dim `i` beside the Spaces header's
+`+` says so (built for X, running Y) and how to update; grouping keeps working meanwhile.
+
+Asking the agent to "add" the layout again may install a renamed second copy, so ask it to
+replace the existing `grouped-spaces` and `main-grouped` files instead.
 
 ## The groups file
 
@@ -155,7 +166,8 @@ the header's `+` says why ([errors](docs/groups-file.md#errors)).
   [RECIPE.md](RECIPE.md) describes the result for a rebuild from scratch.
 - CI runs `herdr-app check` and a real window, locally and with a remote machine, in the pinned
   release on every pull request and in the latest release weekly; a weekly run also checks the
-  pinned release on macOS and Windows. See [CONTRIBUTING.md](CONTRIBUTING.md).
+  pinned release on macOS and Windows, and a pull request that changes the pins checks the update
+  from the old release, mod and layout. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Provenance
 

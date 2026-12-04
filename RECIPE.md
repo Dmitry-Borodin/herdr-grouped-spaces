@@ -17,8 +17,11 @@ saved and which drags are allowed differ (below).
 - **Spaces heading**: Herdr's "Spaces" in 11.5px medium `dim` text, its `+` button on the right.
   When the file keeps groups from showing, a 14px circle with a bold `i` (`dim` border and text)
   sits just left of the `+`; its tooltip says why: no file anywhere, or for each machine the
-  problems found in its file (skipped groups, a file not used, Herdr's read error). Not on the
-  narrow rail.
+  problems found in its file (skipped groups, a file not used, Herdr's read error). It also shows,
+  first in the tooltip, when `updates().app.version` is known and differs from the release the mod
+  is built for (`BUILT_FOR` in `grouping.js`, the app pin in `.herdr-version`): "Grouped Spaces is
+  built for Herdr X, but this is Herdr Y. Update Herdr and run ./update.sh in its checkout."
+  Grouping keeps working. Not on the narrow rail.
 - **Group header**, shaped like a space row (28px tall, 8px side padding, 9px gaps, rounded 7px,
   `hover` background on hover; 12px medium text): a 9px square mark with 3px corners in the
   group's color, in the column of the rows' marks (15px wide, 18px with letter marks), the title in
@@ -89,11 +92,11 @@ saved and which drags are allowed differ (below).
     set back), `withHeads()` at both places `grouped()` draws rows, `groupHead()` and
     `groupsNote()`, and the sibling, same-group and ready checks (`canDrop()`) in the row's drag
     and again at its release. Folds are saved with the list's own `save()`.
-  - `main.js` (class `SheetSide`): the note from `groupsNote()` in the Spaces heading, before the
-    `+`.
+  - `main.js` (class `SheetSide`): the note from `groupsNote()` (given `updates().app.version`) in
+    the Spaces heading, before the `+`.
   The space menu and other overlays still open the shipped `sheet-side` mod (`mod: "sheet-side"`
   in the copy), as in Herdr.
-- `mods/grouped-spaces/grouping.js`: no imports; `parseGroups`, `arrange`, `matchGroup` and
+- `mods/grouped-spaces/grouping.js`: no imports; `BUILT_FOR`, `parseGroups`, `arrange`, `matchGroup` and
   `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
 - `mod.json`: `{"place": "none", "title": "Grouped Spaces"}`, like the shipped `sheet-side` plus a
   title.

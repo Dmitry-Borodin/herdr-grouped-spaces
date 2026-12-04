@@ -107,3 +107,108 @@ make_sandbox() {
   if [ "$(uname -s)" = Darwin ]; then dir="$(mktemp -d /tmp/herdr.XXXXXX)"; else dir="$(mktemp -d)"; fi
   (cd "$dir" && pwd -P)
 }
+
+# The remote machine of the remote smokes: a throwaway Docker container from Debian with sshd and
+# git, pinned by digest, and a non-root user.
+BASE_IMAGE='debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0'
+RUSER=dev
+RHOME="/home/$RUSER"
+
+# start_remote <herdr-core>: build image $tag and start container $container from it: sshd on
+# 127.0.0.1:$port, key-only login as $RUSER (target: $target), that herdr-core, and the smokes' Git
+# checkouts in the user's home (a main checkout, a nested repo, linked worktrees, a plain folder).
+# The client key, config and known_hosts go to $sandbox/ssh, which the caller's ssh wrapper reads.
+# Needs sandbox, out and tag set, and $sandbox/ssh created; the caller's cleanup runs stop_remote.
+# shellcheck disable=SC2034,SC2154 # sets port and target, reads sandbox, out and tag: the caller's
+start_remote() {
+  local ctx="$sandbox/image" option deadline
+  mkdir "$ctx"
+  ssh-keygen -q -t ed25519 -N '' -C e2e-client -f "$sandbox/ssh/id_ed25519"
+  ssh-keygen -q -t ed25519 -N '' -C e2e-host -f "$ctx/ssh_host_ed25519_key"
+  cp -- "$sandbox/ssh/id_ed25519.pub" "$ctx/authorized_keys"
+  # The binary herdr-install.sh verified against .herdr-version, copied, never downloaded again.
+  cp -- "$1" "$ctx/herdr-core"
+  cat >"$ctx/sshd_config" <<'EOF'
+Port 2222
+HostKey /etc/ssh/ssh_host_ed25519_key
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+PubkeyAuthentication yes
+AuthenticationMethods publickey
+UsePAM no
+AllowUsers dev
+EOF
+  cat >"$ctx/Dockerfile" <<EOF
+FROM $BASE_IMAGE
+RUN apt-get -o Acquire::Retries=3 update -qq \\
+ && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends openssh-server git >/dev/null \\
+ && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd && rm -f /etc/ssh/ssh_host_*_key* \\
+ && useradd --create-home --shell /bin/bash $RUSER && usermod -p "*" $RUSER
+COPY --chmod=600 ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key
+COPY --chmod=644 sshd_config /etc/ssh/sshd_config
+COPY --chown=$RUSER:$RUSER --chmod=600 authorized_keys $RHOME/.ssh/authorized_keys
+COPY --chown=$RUSER:$RUSER --chmod=755 herdr-core $RHOME/.local/bin/herdr-core
+RUN chmod 700 $RHOME/.ssh && ln -s herdr-core $RHOME/.local/bin/hc
+USER $RUSER
+RUN printf '%s\\n' "PS1='\\\\w \\\\\$ '" >$RHOME/.bashrc && cp $RHOME/.bashrc $RHOME/.bash_profile
+USER root
+EXPOSE 2222
+CMD ["/usr/sbin/sshd", "-D", "-e"]
+EOF
+  docker build -q -t "$tag" "$ctx" >/dev/null 2>"$out/docker-build.log" || { cat "$out/docker-build.log" >&2; die 'docker build failed'; }
+  # Not --rm: the cleanup saves sshd's log before it removes the container. sshd needs only to
+  # switch users and chroot its unprivileged child.
+  container="$(docker run -d --publish 127.0.0.1::2222 --security-opt no-new-privileges \
+    --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT "$tag")"
+  port="$(docker port "$container" 2222/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n1)"
+  [ -n "$port" ] || die "no published port for the container"
+  printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1-2 "$ctx/ssh_host_ed25519_key.pub")" >"$sandbox/ssh/known_hosts"
+  cat >"$sandbox/ssh/config" <<EOF
+Host *
+  IdentityFile $sandbox/ssh/id_ed25519
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $sandbox/ssh/known_hosts
+  GlobalKnownHostsFile /dev/null
+  StrictHostKeyChecking yes
+  PasswordAuthentication no
+  KbdInteractiveAuthentication no
+  LogLevel ERROR
+EOF
+  target="$RUSER@127.0.0.1:$port"
+  deadline=$((SECONDS + 30))
+  until with_timeout 10 ssh -o BatchMode=yes -p "$port" "$RUSER@127.0.0.1" true 2>"$out/ssh-probe.log"; do
+    [ "$SECONDS" -lt "$deadline" ] || { cat "$out/ssh-probe.log" >&2; die "ssh to the container on port $port failed"; }
+    sleep 1
+  done
+  printf 'Container %s answers ssh on 127.0.0.1:%s as %s, key only\n' "${container:0:12}" "$port" "$RUSER"
+  # Key only: sshd itself must refuse passwords and keyboard logins.
+  docker exec "$container" /usr/sbin/sshd -T >"$sandbox/sshd-T" 2>&1 || die "sshd -T failed: $(cat "$sandbox/sshd-T")"
+  for option in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no' 'authenticationmethods publickey'; do
+    grep -qx "$option" "$sandbox/sshd-T" || die "the container's sshd does not have '$option'"
+  done
+  remote <<'EOF'
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=smoke@example.invalid
+export GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=smoke@example.invalid
+make_repo() { mkdir -p "$1" && git -C "$1" init -q -b main && git -C "$1" commit -q --allow-empty -m init; }
+make_repo work/acme/src
+make_repo work/acme/src/private
+git -C work/acme/src worktree add -q -b feature-x "$HOME/.herdr/worktrees/src/feature-x"
+make_repo work/website
+git -C work/website worktree add -q -b redesign "$HOME/work/website-redesign"
+mkdir -p work/notes .config/herdr-grouped-spaces
+EOF
+}
+
+# remote: run a shell script from stdin as the remote user, in its home.
+remote() { docker exec -i -u "$RUSER" -w "$RHOME" -e HOME="$RHOME" "$container" bash -euo pipefail -s; }
+
+# stop_remote: save sshd's log to $out, remove the container and its image.
+stop_remote() {
+  if [ -n "$container" ]; then
+    docker logs "$container" >"$out/sshd.log" 2>&1 || true
+    docker rm -f "$container" >/dev/null 2>&1 || true
+  fi
+  docker image rm -f "$tag" >/dev/null 2>&1 || true
+}
