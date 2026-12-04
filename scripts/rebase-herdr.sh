@@ -44,12 +44,7 @@ commit="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
 LAYOUT=defaults/layouts/main.json
 declare -A upstream=()
 git -C "$src" ls-tree "$commit" "$SHEET/" "$LAYOUT" >"$staging/listing" || die "cannot list $SHEET and $LAYOUT at v$new"
-while IFS=$'\t' read -r meta from; do
-  # <mode> <type> <object>: only regular files (a symlink is a blob too, mode 120000).
-  case "$meta" in
-    '100644 blob '* | '100755 blob '*) ;;
-    *) die "$from in v$new is not a regular file ($meta); extend rebase-herdr.sh" ;;
-  esac
+while IFS=$'\t' read -r _ from; do
   if [ "$from" = "$LAYOUT" ]; then upstream[layouts/main.json]="$from"; else upstream[sheet-side/${from##*/}]="$from"; fi
 done <"$staging/listing"
 [ -n "${upstream[sheet-side/main.js]:-}" ] || die "v$new has no $SHEET/main.js"
@@ -65,18 +60,8 @@ jq -n --arg repo "$UPSTREAM" --arg tag "v$new" --arg commit "$commit" --argjson 
   '{repository: $repo, tag: $tag, commit: $commit, license: "Apache-2.0", files: ($files | to_entries | sort_by(.key) | from_entries)}' >"$staging/base/SOURCE.json"
 mv -- "$staging/base" "base/$new"
 rm -rf -- "$staging"
-# From here on a failure leaves base/$new behind, and a rerun refuses while it exists. Files this run
-# copies into the mod (new upstream) are listed for removal too.
-copied=()
-# shellcheck disable=SC2317 # run by the EXIT trap
-stopped() {
-  local status=$?
-  [ "$status" -eq 0 ] && return
-  printf 'rebase-herdr.sh: stopped; before a rerun remove %s' "$ROOT/base/$new" >&2
-  [ ${#copied[@]} -eq 0 ] || printf ' and the copied %s' "${copied[*]}" >&2
-  printf ', and restore the files above (git checkout -- mods layouts .herdr-version README.md)\n' >&2
-}
-trap stopped EXIT
+# From here on a failure leaves base/$new behind, and a rerun refuses while it exists.
+trap 'status=$?; [ "$status" -eq 0 ] || printf "rebase-herdr.sh: stopped; remove base/%s, restore the files above (git checkout -- mods layouts .herdr-version README.md) and remove new untracked files in mods/grouped-spaces/ before a rerun\n" "$new" >&2' EXIT
 printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "$new"
 
 # Pin the release CI tests with: the app line from the upstream manifest, for linux-x86_64 and every
@@ -120,13 +105,8 @@ node scripts/make-layout.mjs "$new"
 status=0
 for base in "base/$new"/sheet-side/*.js; do
   file="${base##*/}" ours="mods/grouped-spaces/${base##*/}"
-  if [ ! -e "$ours" ] && [ ! -L "$ours" ]; then
-    # Listed for recovery once the copy has left a file there, also a partial one.
-    if ! cp -- "$base" "$ours"; then
-      if [ -f "$ours" ] && [ ! -L "$ours" ]; then copied+=("$ROOT/$ours"); fi
-      die "cannot copy $base to $ours"
-    fi
-    copied+=("$ROOT/$ours")
+  if [ ! -e "$ours" ]; then
+    cp -- "$base" "$ours"
     annotate notice "$ours" "new in Herdr $new; copied as shipped"
     continue
   fi
