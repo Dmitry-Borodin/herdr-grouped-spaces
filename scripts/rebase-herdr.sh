@@ -141,6 +141,9 @@ for old_base in "base/$old"/sheet-side/*.js; do
     status=$((status + 1))
   fi
 done
+# The update button downloads the files files.json lists: the folder's files, sorted.
+find mods/grouped-spaces -maxdepth 1 -type f ! -name jsconfig.json ! -name '*.d.ts' -printf '%f\n' | LC_ALL=C sort |
+  jq -Rsc 'split("\n") | map(select(. != ""))' | sed 's/","/", "/g' >mods/grouped-spaces/files.json
 for extra in "base/$new"/sheet-side/*; do
   case "${extra##*/}" in *.js | mod.json) ;; *) annotate warning "$extra" "shipped beside the mod's code; copy it into mods/grouped-spaces/ if the mod uses it" ;; esac
 done

@@ -2,12 +2,14 @@ name: Herdr upgrade
 
 # The update path a person takes: the base revision's pinned Herdr release, mod and layout, then
 # this revision's release in the same Herdr home (screenshot of the old mod on the new app), then
-# this revision's install.sh, with a remote machine on the old core (scripts/herdr-upgrade-smoke.sh).
-# Screenshots and logs are kept as an artifact.
+# this revision's install.sh, with a remote machine on the old core, then the mod's update button
+# (scripts/herdr-upgrade-smoke.sh). Screenshots and logs are kept as an artifact.
 on:
   pull_request:
     paths:
       - .herdr-version
+      - mods/grouped-spaces/update.js
+      - scripts/herdr-upgrade-smoke.sh
   workflow_dispatch:
     inputs:
       from:

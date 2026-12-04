@@ -1,1 +1,2 @@
-{ "place": "none", "title": "Grouped Spaces" }
+{ "place": "none", "title": "Grouped Spaces",
+  "palette": [{ "title": "Update Grouped Spaces", "command": "grouped-spaces.update" }] }

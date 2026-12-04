@@ -15,7 +15,7 @@ const { SpaceList } = await import("../mods/grouped-spaces/spaces.js");
 const { BUILT_FOR, FILE, parseGroups } = await import("../mods/grouped-spaces/grouping.js");
 
 const LOCAL_FILE = `/home/test/${FILE}`;
-const { NEVER } = await import("./fixtures/stubs/herdr.mjs");
+const { NEVER, NO_COMMAND } = await import("./fixtures/stubs/herdr.mjs");
 
 function storage(entries = {}) {
   const map = new Map(Object.entries(entries));
@@ -36,7 +36,8 @@ async function mount(Mod, spaces, { files = {}, store = storage(), machines, git
   const view = sidebar(Mod, cx);
   const learn = (list = spaces) => { for (const s of list) learnGit(view, s); };
   if (git) learn();
-  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  // The mod's command listener ends with NO_COMMAND once env.commands is empty.
+  const settle = async () => { while (tasks.length) await tasks.shift().catch((e) => { if (e !== NO_COMMAND) throw e; }); };
   await settle();
   return { view, cx, settle, store, learn };
 }
@@ -191,7 +192,7 @@ test("groups: a skipped group leaves the others grouped, and the note lists it",
 });
 
 test("the note says when the mod is built for another Herdr release; grouping keeps working", async () => {
-  const STALE = `Grouped Spaces is built for Herdr ${BUILT_FOR}, but this is Herdr 0.0.1. Update Herdr and run ./update.sh in its checkout.`;
+  const STALE = `Grouped Spaces is built for Herdr ${BUILT_FOR}, but this is Herdr 0.0.1. Looking for an update.`;
   const cases = [
     [{ app: {} }, GROUPS, null], // the running version is not known
     [{ app: { version: BUILT_FOR } }, GROUPS, null],
@@ -206,6 +207,78 @@ test("the note says when the mod is built for another Herdr release; grouping ke
     if (file) assert.deepEqual(order(), ["main", "tree", "nested", "orphan", "tool", "notes"]);
     if (file) assert.ok(findById(second, 'group-[null,"acme"]'));
   }
+});
+
+const curls = () => env.privileged.filter(([kind, [program]]) => kind === "exec" && program === "curl");
+
+test("no network request while the running app is the release the mod is built for, or not known", async () => {
+  for (const updates of [{ app: { version: BUILT_FOR } }, { app: {} }]) {
+    const { view, cx, settle } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+    env.updates = updates;
+    for (let i = 1; i <= 3; i++) view.checkGroups(Date.now() + i * 3600000, env.spaces, cx);
+    await settle();
+    view.render();
+    assert.deepEqual(curls(), []);
+  }
+});
+
+// The note on Herdr 0.0.1 once the lookup has answered with `lookup` (exec's answer to curl).
+async function staleNote(lookup) {
+  const ui = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  env.updates = { app: { version: "0.0.1" } };
+  env.exec = async (program) => (program === "curl" ? lookup() : { code: 0, stdout: "", stderr: "" });
+  ui.view.checkGroups(Date.now(), env.spaces, ui.cx);
+  await ui.settle();
+  return { ...ui, tree: ui.view.render() };
+}
+const HEAD = `Grouped Spaces is built for Herdr ${BUILT_FOR}, but this is Herdr 0.0.1.`;
+
+test("the note says when there is no release for the running app yet, or the lookup failed", async () => {
+  const none = await staleNote(() => ({ code: 22, stdout: "", stderr: "curl: (22) 404" }));
+  assert.equal(noteText(none.tree), `${HEAD} No Grouped Spaces release for Herdr 0.0.1 yet; grouping keeps working meanwhile.`);
+  assert.equal(findById(none.tree, "groups-update"), null);
+  assert.equal(curls().length, 1);
+  assert.match(curls()[0][1][1].at(-1), /\/refs\/tags\/herdr-0\.0\.1\/mods\/grouped-spaces\/files\.json$/);
+  const failed = await staleNote(() => ({ code: 6, stdout: "", stderr: "curl: (6) Could not resolve host" }));
+  assert.equal(noteText(failed.tree), `${HEAD} Could not look for an update:\ncurl: (6) Could not resolve host`);
+});
+
+test("with a release for the running app the note is a button; a failed update shows its error", async () => {
+  const { view, cx, settle, tree } = await staleNote(() => ({ code: 0, stdout: '["main.js", "mod.json"]', stderr: "" }));
+  const button = findById(tree, "groups-update");
+  assert.deepEqual(texts(button), ["Update for Herdr 0.0.1"]);
+  assert.equal(tooltip(button), `${HEAD} Click to update Grouped Spaces for Herdr 0.0.1.`);
+  assert.equal(findById(tree, "groups-note-mark"), null);
+  view.updater.folder = "/home/test/.config/herdr-app/mods/grouped-spaces"; // Node's stack has no Herdr module path
+  env.exec = async (program) => (program === "herdr-app" ? { code: 1, stdout: "", stderr: "check failed: main.js" } : { code: 0, stdout: "", stderr: "" });
+  handlers(button).on_click({}, Object.assign(Object.create(cx), { stop_propagation() {} }));
+  const busy = findById(view.render(), "groups-update");
+  assert.deepEqual(texts(busy), ["Updating…"]);
+  await settle();
+  const after = findById(view.render(), "groups-update");
+  assert.deepEqual(texts(after), ["Update for Herdr 0.0.1"]);
+  assert.equal(tooltip(after), `${HEAD} The update failed:\ncheck failed: main.js`);
+  assert.equal(curls().length, 2, "the lookup and the download; no copy after a failed check");
+});
+
+test("the mod command \"update\" does what the button does, once a release is found", async () => {
+  const { view, cx, settle } = await staleNote(() => ({ code: 0, stdout: '["main.js", "mod.json"]', stderr: "" }));
+  view.updater.folder = "/home/test/.config/herdr-app/mods/grouped-spaces";
+  env.exec = async () => ({ code: 0, stdout: "", stderr: "" });
+  env.commands = ["focus", "update"];
+  view.updater.listen(cx);
+  await settle();
+  const runs = env.privileged.filter(([kind]) => kind === "exec").map(([, [program, args]]) => [program, args[0]]);
+  assert.deepEqual(runs.slice(-3), [["curl", "-fsSL"], ["herdr-app", "check"], ["curl", "-fsS"]]);
+});
+
+test("the mod command \"update\" does nothing before a release is found", async () => {
+  const { view, cx, settle } = await staleNote(() => ({ code: 22, stdout: "", stderr: "" }));
+  env.commands = ["update"];
+  view.updater.listen(cx);
+  await settle();
+  assert.deepEqual(env.privileged.filter(([kind, [program]]) => kind === "exec" && program !== "git").map(([, [p]]) => p), ["curl"]);
+  assert.equal(view.updater.state.status, "none");
 });
 
 test("an unreadable file: no groups and Herdr's error at first; later the last good groups stay", async () => {
@@ -386,7 +459,7 @@ async function mountMore(Mod, spaces, { git = true } = {}) {
   const cx = { timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
   const view = sidebar(Mod, cx);
   if (git) for (const s of spaces) learnGit(view, s);
-  const settle = async () => { while (tasks.length) await tasks.shift(); };
+  const settle = async () => { while (tasks.length) await tasks.shift().catch((e) => { if (e !== NO_COMMAND) throw e; }); };
   await settle();
   return { view, cx, settle };
 }

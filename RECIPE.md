@@ -5,7 +5,9 @@ group has a foldable header with a colored mark and the project's name, and its 
 in a steady order: the main checkout with its worktrees, then nested repos, then other worktrees.
 Groups come from a small JSON file on each machine (`~/.config/herdr-grouped-spaces/groups.json`)
 that any tool can write. Without that file the rows are drawn as in Herdr; when the order is
-saved and which drags are allowed differ (below).
+saved and which drags are allowed differ (below). After Herdr updates itself, a button in the
+Spaces heading installs the mod's release for the new Herdr: the mod reaches GitHub (with `curl`)
+only while the running app differs from the release it is built for, and installs only on a click.
 
 ![Grouped Spaces](preview.png)
 
@@ -20,8 +22,15 @@ saved and which drags are allowed differ (below).
   problems found in its file (skipped groups, a file not used, Herdr's read error). It also shows,
   first in the tooltip, when `updates().app.version` is known and differs from the release the mod
   is built for (`BUILT_FOR` in `grouping.js`, the app pin in `.herdr-version`): "Grouped Spaces is
-  built for Herdr X, but this is Herdr Y. Update Herdr and run ./update.sh in its checkout."
-  Grouping keeps working. Not on the narrow rail.
+  built for Herdr X, but this is Herdr Y." and then "Looking for an update.", "No Grouped Spaces
+  release for Herdr Y yet; grouping keeps working meanwhile." or "Could not look for an update:"
+  with curl's error. Grouping keeps working. Not on the narrow rail.
+- **Update button**: when the release for the running app is found, the note becomes a button
+  in its place, "Update for Herdr Y" in `accent` text (short enough for the 268px sidebar; 6px
+  side padding, rounded 6px, `hover` background, truncated to the space left), with the note's
+  text as its tooltip, ending "Click to update Grouped Spaces for Herdr Y.". While it works it
+  reads "Updating…" in `dim`; a failed update keeps the button and its tooltip ends "The update
+  failed:" with the error.
 - **Group header**, shaped like a space row (28px tall, 8px side padding, 9px gaps, rounded 7px,
   `hover` background on hover; 12px medium text): a 9px square mark with 3px corners in the
   group's color, in the column of the rows' marks (15px wide, 18px with letter marks), the title in
@@ -96,16 +105,43 @@ saved and which drags are allowed differ (below).
     the Spaces heading, before the `+`.
   The space menu and other overlays still open the shipped `sheet-side` mod (`mod: "sheet-side"`
   in the copy), as in Herdr.
+- `mods/grouped-spaces/update.js` (`Updater`, made in `initGroups`, checked in `checkGroups`, drawn
+  by `groupsNote()`): never while Herdr is only checking the mod, and only while
+  `updates().app.version` differs from `BUILT_FOR`, one `curl -fsSL` of
+  `https://raw.githubusercontent.com/Dmitry-Borodin/herdr-grouped-spaces/refs/tags/herdr-<running>/mods/grouped-spaces/files.json`
+  per running version (curl's 22, no such tag or GitHub's rate limit: no release yet, looked up
+  again hourly; another failure is retried after 10 minutes). The click: one `curl --create-dirs` downloads the listed files and
+  `layouts/main-grouped.json` into `<appHome()>/.grouped-spaces-update/herdr-<running>/`,
+  `herdr-app check` checks the staged mod, and one more `curl` copies them with `file://` URLs over
+  the installed copy: the layout first, then the mod's folder with `main.js` last. Both runs pass
+  `--fail-early`: with several transfers curl otherwise reports only the last one's status. One process
+  for the copy, because each saved file hot-reloads the mod and a reload strands the old build's
+  pending calls, while an `exec` already started keeps running; `main.js` last, so the final
+  reload sees every new file. The mod's folder comes from the module's path in
+  `new Error().stack` (Herdr has no call for it; on Windows a verbatim `\\?\C:\…` or
+  `\\?\UNC\…` path, turned back into the plain form), so a copy installed under another name updates
+  itself; such a copy has a renamed layout, which is left alone. Any failure before the copy
+  leaves the installed files as they were. localStorage `update.releases`, when set, replaces
+  the release URL (test-only: the upgrade smoke serves a local release).
+- `mods/grouped-spaces/files.json`: the mod's files, sorted (the lint keeps it equal to the
+  folder), so a release can add or drop files.
+- Releases: a push to master that changes the app pin tags the commit `herdr-<app version>`
+  (`.github/workflows/release-tag.yml`, also by hand for the current pin); a tag is never moved.
 - `mods/grouped-spaces/grouping.js`: no imports; `BUILT_FOR`, `parseGroups`, `arrange`, `matchGroup` and
   `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
-- `mod.json`: `{"place": "none", "title": "Grouped Spaces"}`, like the shipped `sheet-side` plus a
-  title.
+- `mod.json`: `{"place": "none", "title": "Grouped Spaces", "palette": [{"title": "Update Grouped
+  Spaces", "command": "grouped-spaces.update"}]}`, like the shipped `sheet-side` plus a title and
+  the palette entry for the mod's command `update` (also `herdr-app do grouped-spaces.update`),
+  which `update.js` receives with `nextCommand()` and handles as a click on the button (nothing
+  until a release is found).
 - The mod also works in any other layout whose block that shows `sheet-side` with
   `"part": "spaces"` has `content.mod` set to `grouped-spaces`.
 - `herdr` functions: everything the shipped `sheet-side` uses, plus `readTextFile` (local path
   `${home()}/.config/herdr-grouped-spaces/groups.json`; remote, the home-relative path with
-  `{on: machine}`) and `home`. No new `exec`, `hc`, `fetch` or `writeTextFile`: the shipped code
-  still runs `git` for branch info and `hc machine ls`, exactly as Herdr's own sidebar does.
+  `{on: machine}`) and `home`. The copied files add no `exec`, `hc`, `fetch` or `writeTextFile`:
+  the shipped code still runs `git` for branch info and `hc machine ls`, exactly as Herdr's own
+  sidebar does. `update.js` adds `exec` (`curl` and `herdr-app` only), `appHome`, `updates`,
+  `checking` and `nextCommand`.
 - Art: the shipped `mods/workspace-chrome/` icons (chevrons, plus, branch, monitor, server) and
   `frame/welcome/herdr.png` in the search row, all through the shipped code; the group header
   uses the chevrons.
@@ -156,3 +192,6 @@ saved and which drags are allowed differ (below).
 - Clicking a header folds it (count and attention mark on the header), and a new copy of the
   sidebar starts with the same folds (`localStorage` `groups.folded`).
 - `herdr-app status` reports no errors and the log has no mod errors.
+- With the mod marked as built for another release and a release for the running app, clicking
+  the button installs it and Herdr reloads it with the groups and folds intact
+  (`scripts/herdr-upgrade-smoke.sh`, step 4); with matching versions the mod makes no request.

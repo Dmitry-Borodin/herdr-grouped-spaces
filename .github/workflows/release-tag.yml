@@ -1,0 +1,47 @@
+name: Release tag
+
+# Tags master's commit herdr-<app version> when the app pin in .herdr-version names a release with
+# no tag yet: the mod's update button downloads the release for the running Herdr from that tag.
+# By hand, tags the current pin (master only). An existing tag is never moved.
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - .herdr-version
+      # Its first merge tags the current pin.
+      - .github/workflows/release-tag.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the release for the pinned Herdr app
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag this commit unless the app version has a tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          app="$(awk '!/^#/ && $1 == "app" { print $2 }' .herdr-version)"
+          [ -n "$app" ] || { echo '::error file=.herdr-version::no app pin'; exit 1; }
+          tag="herdr-$app"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag already exists; not moved"
+            exit 0
+          fi
+          gh api --method POST "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
+          echo "::notice::Tagged $GITHUB_SHA as $tag"

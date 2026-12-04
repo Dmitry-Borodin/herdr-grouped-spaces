@@ -2,14 +2,15 @@
 // Repository rules the generic checks do not cover. Reports every problem, then exits 1 if any.
 //   - base/<version>/ files match the checksums in their SOURCE.json;
 //   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
-//   - the mod holds a copy of every shipped sheet-side .js file in the pinned base, plus grouping.js
-//     and mod.json, and nothing else;
+//   - the mod holds a copy of every shipped sheet-side .js file in the pinned base, plus grouping.js,
+//     update.js, mod.json and files.json, and nothing else; files.json lists exactly those files;
 //   - grouping.js has no imports (it runs unchanged in Node and Herdr), and its BUILT_FOR is the app
 //     version .herdr-version pins;
 //   - least privilege: each copied file mentions exec, hc, fetch and writeTextFile exactly as often
 //     as its shipped base, and grouping.js not at all. Counted in the raw text, comments and
 //     strings included: no lexer to fool, so a comment naming one is rephrased. Only spaces.js
 //     may import the file reader, and mention it only in its import and the two groups file reads;
+//     update.js may use exec (it runs curl and herdr-app) and none of the other privileged names;
 //   - every hunk that differs from the base carries a "grouped-spaces:" marker.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -65,6 +66,7 @@ const uses = (text, name) => (text.match(new RegExp(`(?<![\\w$])(?<!(?:^|[^.])\\
 // The herdr API a file can reach: its base's imports, plus readTextFile and home in READER only, under
 // their own names, and no way around static imports.
 const READER = "spaces.js";
+const OWN = ["grouping.js", "update.js", "mod.json", "files.json"];
 const EXTRA = new Set(["readTextFile", "home"]);
 const herdrImports = (text) => {
   const names = new Set();
@@ -79,10 +81,15 @@ const modFiles = readdirSync(join(root, MOD)).filter((f) => f !== "jsconfig.json
 const jsFiles = modFiles.filter((f) => f.endsWith(".js"));
 const shipped = version && existsSync(join(root, baseDir)) ? readdirSync(join(root, baseDir)).filter((f) => f.endsWith(".js")) : [];
 for (const file of shipped) if (!modFiles.includes(file)) problem(`${MOD}/${file}`, `missing: a copy of ${baseDir}/${file}`);
-if (!modFiles.includes("mod.json")) problem(`${MOD}/mod.json`, "missing");
+for (const file of OWN) if (!modFiles.includes(file)) problem(`${MOD}/${file}`, "missing");
 for (const file of modFiles) {
-  if (file !== "mod.json" && file !== "grouping.js" && !shipped.includes(file)) problem(`${MOD}/${file}`, `neither grouping.js, mod.json nor a copy of a file in ${baseDir}`);
+  if (!OWN.includes(file) && !shipped.includes(file)) problem(`${MOD}/${file}`, `neither ${OWN.join(", ")} nor a copy of a file in ${baseDir}`);
 }
+// The release's file list (update.js downloads these): the folder's files, sorted.
+try {
+  const listed = JSON.parse(read(`${MOD}/files.json`));
+  if (JSON.stringify(listed) !== JSON.stringify([...modFiles].sort())) problem(`${MOD}/files.json`, `must list the mod's files, sorted: ${JSON.stringify([...modFiles].sort())}`);
+} catch (e) { problem(`${MOD}/files.json`, `unreadable: ${e.message}`); }
 for (const file of jsFiles.filter((f) => shipped.includes(f))) {
   const ours = `${MOD}/${file}`, theirs = `${baseDir}/${file}`;
   const text = read(ours), base = read(theirs);
@@ -111,7 +118,7 @@ for (const file of jsFiles.filter((f) => shipped.includes(f))) {
   const missing = [...herdrImports(base)].filter((n) => !actual.has(n));
   if (extra.length) problem(ours, `imports from "herdr" beyond the base${file === READER ? " plus readTextFile and home" : ""}: ${extra.join(", ")}`);
   if (missing.length) problem(ours, `does not import from "herdr": ${missing.join(", ")}`);
-  const sources = [...importSources(text)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js");
+  const sources = [...importSources(text)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js" && src !== "./update.js");
   if (sources.length) problem(ours, `imports modules the base does not: ${sources.join(", ")}`);
 }
 for (const file of jsFiles) {
@@ -124,6 +131,8 @@ for (const file of jsFiles) {
   if (/\bglobalThis\b/.test(text)) problem(`${MOD}/${file}`, "must not reach globalThis");
 }
 for (const name of PRIVILEGED) if (uses(grouping, name)) problem(`${MOD}/grouping.js`, `must not use ${name} (${RAW} if it is one)`);
+const updater = modFiles.includes("update.js") ? read(`${MOD}/update.js`) : "";
+for (const name of PRIVILEGED.filter((n) => n !== "exec")) if (uses(updater, name)) problem(`${MOD}/update.js`, `must not use ${name} (${RAW} if it is one)`);
 // Every read is of the groups file: READER mentions the reader only in its import and these two
 // calls (any other mention, an alias or an argument, could read more), and no other file at all.
 const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(/\\/+$/, \"\")}/${FILE}`)"];

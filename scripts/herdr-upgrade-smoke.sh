@@ -11,8 +11,11 @@
 #      is kept and only the window coming up is checked.
 #   3. This checkout's install.sh: main-grouped shows without errors, the remote machine still shows
 #      its groups in the grouped order, and both folds are still there.
+#   4. The update button: the installed mod marked as built for another Herdr release, a local
+#      release of this checkout for the running app served through the mod's test-only release
+#      URL (localStorage "update.releases"); a click installs it, with the groups and folds intact.
 #
-# When the base revision pins the same app and core it stops at once with a notice. Linux only.
+# When the base revision pins the same app and core, step 2 is skipped. Linux only.
 # Needs what herdr-remote-smoke.sh needs, plus xdotool for the clicks.
 #
 #   herdr-upgrade-smoke.sh FROM_REV [OUT_DIR]   FROM_REV: a commit of this repository; OUT_DIR gets
@@ -58,9 +61,10 @@ mkdir "$old"
 git -C "$ROOT" archive "$from_rev" | tar -x -C "$old" || die "cannot read revision $from_rev"
 pins() { awk '!/^#/ && ($1 == "app" || $1 == "core") { printf "%s%s %s", sep, $1, $2; sep = ", " }' "$1/.herdr-version"; }
 from_pins="$(pins "$old")" to_pins="$(pins "$ROOT")"
+same_pins=''
 if [ "$from_pins" = "$to_pins" ]; then
-  annotate notice .herdr-version "$from_rev pins the same Herdr release ($to_pins); nothing to update"
-  exit 0
+  annotate notice .herdr-version "$from_rev pins the same Herdr release ($to_pins); no app update to check"
+  same_pins=1
 fi
 printf 'From %s: %s\nTo this checkout: %s\n' "$from_rev" "$from_pins" "$to_pins"
 old_bin="$("$old/scripts/herdr-install.sh" install pinned "$ROOT/.build/herdr")"
@@ -217,11 +221,13 @@ group "2. To: $to_pins, with the mod from $from_rev"
 PATH="$sandbox/bin:$new_bin:$(system_path)"
 start_app old-mod
 sleep 5 # mods report errors shortly after the first frame; the remote machine reconnects
-# A new release opens its "What's new" once; closed as a person would, so the window shows.
-xdotool key Escape && sleep 1
-status_json >"$out/status-old-mod.json" || true
-shot old-mod
-printf 'Recorded, not judged: layout %s, errors %s\n' "$(jq -r '.layout' "$out/status-old-mod.json")" "$(jq -c '.errors' "$out/status-old-mod.json")"
+if [ -z "$same_pins" ]; then
+  # A new release opens its "What's new" once; closed as a person would, so the window shows.
+  xdotool key Escape && sleep 1
+  status_json >"$out/status-old-mod.json" || true
+  shot old-mod
+  printf 'Recorded, not judged: layout %s, errors %s\n' "$(jq -r '.layout' "$out/status-old-mod.json")" "$(jq -c '.errors' "$out/status-old-mod.json")"
+fi
 endgroup
 
 group "3. This checkout's install.sh"
@@ -239,9 +245,37 @@ marks to | jq -e --arg a "$acme_color" --arg w "$website_color" '.[$a] != null a
 folds to || fail "the folds did not survive the update: $(marks to)" mods/grouped-spaces/spaces.js
 endgroup
 
-tail -n "+$log_from" "$out/herdr-app-old-mod.log" | sed $'s/\x1b\\[[0-9;]*m//g' >"$sandbox/app.log"
-log_errors="$(grep ' ERROR ' "$sandbox/app.log" | grep -vF 'Found no xinput mouse pointers' | sort -u -k3 | head -n 20 || true)"
-[ -z "$log_errors" ] || fail "Errors in the Herdr log after install.sh: $(printf '%s' "$log_errors" | tr '\n' ' ')"
+# log_errors <log> <from line>: Herdr's errors in that log from that line on.
+log_errors() {
+  tail -n "+$2" "$1" | sed $'s/\x1b\\[[0-9;]*m//g' | grep ' ERROR ' | grep -vF 'Found no xinput mouse pointers' | sort -u -k3 | head -n 20 || true
+}
+errors="$(log_errors "$out/herdr-app-old-mod.log" "$log_from")"
+[ -z "$errors" ] || fail "Errors in the Herdr log after install.sh: $(printf '%s' "$errors" | tr '\n' ' ')"
+
+group '4. The update button'
+app_version="$(herdr-app --version | awk '{print $NF}')"
+stop_app
+# Built for another release, as a mod is after Herdr updates itself; the mod's store holds the folds.
+stale_for_update "$ROOT" "$sandbox/release" "$app_version"
+start_app button
+sleep 5 # the remote machine reconnects; the mod looks for the release
+shot button
+# The button sits left of the Spaces heading's + (x 238, y 61 in a 1280x800 window).
+click 150 61
+deadline=$((SECONDS + 60))
+until updated_to "$app_version" || [ "$SECONDS" -ge "$deadline" ]; do sleep 1; done
+sleep 5 # the hot reload
+for file in $(not_updated "$sandbox/release" "$app_version"); do
+  fail "the button did not install $file" mods/grouped-spaces/update.js
+done
+wait_order "$MACHINE" "$remote_grouped" updated
+check_status updated
+shot updated
+printf 'Group marks (updated): %s\n' "$(marks updated)"
+folds updated || fail "the folds did not survive the button update: $(marks updated)" mods/grouped-spaces/update.js
+errors="$(log_errors "$out/herdr-app-button.log" 1)"
+[ -z "$errors" ] || fail "Errors in the Herdr log after the button update: $(printf '%s' "$errors" | tr '\n' ' ')"
+endgroup
 
 [ "$failures" -eq 0 ] || die "$failures problem(s) found; screenshots and logs in $out"
 printf 'Updated from %s (%s) to %s; screenshots in %s\n' "$from_rev" "$from_pins" "$to_pins" "$out"

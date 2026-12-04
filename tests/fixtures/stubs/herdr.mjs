@@ -18,6 +18,7 @@ export const setShared = (key, value) => { env.shared[key] = value; env.runs.pus
 export const run = (name, args) => { env.runs.push([name, args]); return null; };
 export const openOverlay = (spec) => { env.runs.push(["openOverlay", spec]); };
 export const home = () => env.home;
+export const appHome = () => `${env.home}/.config/herdr-app`;
 export const checking = () => false;
 // The sheet-side mod's other imports: its spaces part reads props and layoutOptions only.
 export const props = () => env.props;
@@ -35,6 +36,13 @@ export const exec = async (...args) => {
   env.privileged.push(["exec", args]);
   if (env.exec) return env.exec(...args);
   throw new Error("exec is not available in tests");
+};
+// Mod commands from env.commands, in order; with none left it rejects with NO_COMMAND, which ends
+// the listening task in tests (Herdr would wait).
+export const NO_COMMAND = new Error("no more mod commands");
+export const nextCommand = async () => {
+  if (env.commands?.length) return env.commands.shift();
+  throw NO_COMMAND;
 };
 export const watchFolder = () => Object.assign(new Promise(() => {}), { cancel() {} });
 // env.files: path or "machine:path" -> text; an Error rejects; NEVER never settles; absent -> null.
