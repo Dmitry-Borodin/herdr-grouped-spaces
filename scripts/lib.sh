@@ -212,3 +212,43 @@ stop_remote() {
   fi
   docker image rm -f "$tag" >/dev/null 2>&1 || true
 }
+
+# The update button of Grouped Spaces, without GitHub (herdr-upgrade-smoke.sh, herdr-smoke.sh).
+# stale_for_update <checkout> <releases dir> <app version>, with Herdr stopped: that checkout's mod
+# and layout as the release for that app under <releases dir>/herdr-<version>/; the copy installed
+# in $HERDR_APP_HOME marked as built for another release, every file of it changed (so a compare
+# shows each was rewritten), and the mod's test-only release URL pointed at <releases dir>.
+stale_for_update() {
+  local root="$1" releases="$2" file url
+  local mod="$HERDR_APP_HOME/mods/grouped-spaces" release="$2/herdr-$3"
+  local store="$HERDR_APP_HOME/data/grouped-spaces/store.json"
+  mkdir -p "$release/mods/grouped-spaces" "$release/layouts" "${store%/*}"
+  while IFS= read -r file; do
+    cp -- "$root/mods/grouped-spaces/$file" "$release/mods/grouped-spaces/"
+  done < <(jq -r '.[]' "$root/mods/grouped-spaces/files.json")
+  cp -- "$root/layouts/main-grouped.json" "$release/layouts/"
+  sed 's/^export const BUILT_FOR = ".*";$/export const BUILT_FOR = "0.0.1";/' "$mod/grouping.js" >"$releases/grouping.js.tmp"
+  mv -- "$releases/grouping.js.tmp" "$mod/grouping.js"
+  for file in "$mod"/*.js; do printf '// before the update\n' >>"$file"; done
+  for file in "$mod"/*.json "$HERDR_APP_HOME/layouts/main-grouped.json"; do printf '\n' >>"$file"; done
+  # A file URL curl takes on every system: file:///tmp/… or file:///C:/….
+  url="file:///$(native_path "$releases" | sed -e 's|\\|/|g' -e 's|^/*||')"
+  [ -f "$store" ] || printf '{}\n' >"$store"
+  jq --arg url "$url" '. + {"update.releases": $url}' "$store" >"$releases/store.json.tmp"
+  mv -- "$releases/store.json.tmp" "$store"
+}
+
+# updated_to <app version>: whether the installed mod is built for that app.
+updated_to() { grep -qxF "export const BUILT_FOR = \"$1\";" "$HERDR_APP_HOME/mods/grouped-spaces/grouping.js"; }
+
+# not_updated <releases dir> <app version>: the release's files the installed copy differs from.
+not_updated() {
+  local release="$1/herdr-$2" file installed
+  for file in "$release"/mods/grouped-spaces/* "$release/layouts/main-grouped.json"; do
+    case "$file" in
+      */layouts/*) installed="$HERDR_APP_HOME/layouts/${file##*/}" ;;
+      *) installed="$HERDR_APP_HOME/mods/grouped-spaces/${file##*/}" ;;
+    esac
+    cmp -s "$file" "$installed" || printf '%s\n' "${file#"$release/"}"
+  done
+}

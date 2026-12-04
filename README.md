@@ -34,9 +34,12 @@ file looks exactly like the shipped sidebar.
 - The order is saved with Herdr's own `space.move`, so space shortcuts and other screens follow
   the sidebar. Other shipped behaviour (rename, close, agent status) is kept.
 - Fold state is kept per client, not synced.
-- Least privilege: the mod adds one file read per machine and never writes it; no network access
-  and no programs of its own. CI checks that it calls `exec`, `hc`, `fetch` and `writeTextFile`
-  exactly as often as the shipped sidebar.
+- Least privilege: the mod adds one file read per machine and never writes it. Its sidebar code
+  calls `exec`, `hc`, `fetch` and `writeTextFile` exactly as often as the shipped sidebar (CI
+  checks it). Its own programs run only for updating: when the running Herdr app is another
+  release than the mod is built for, one `curl` request to GitHub looks for the matching release,
+  and a click on the update button downloads it with `curl`, checks it with `herdr-app check` and
+  copies it over the installed mod and layout.
 
 Out of scope: mobile clients, syncing fold state, and editing groups in the UI.
 
@@ -93,17 +96,28 @@ the two copied items removes the mod.
 
 ### Updating
 
-Update herdr-core at any time. Update the Herdr app, then the mod at once: the mod is a copy of
-the app's sidebar, built for the app release in [`.herdr-version`](.herdr-version). Herdr never
-updates installed copies; from the checkout:
+Update herdr-core at any time. Update the Herdr app, then the mod: the mod is a copy of the app's
+sidebar, built for the app release in [`.herdr-version`](.herdr-version), and Herdr never updates
+installed copies.
+
+After Herdr updates itself, the Spaces header shows **Update for Herdr Y** beside its `+`. Click
+it (or run "Update Grouped Spaces" from the command palette): the mod downloads its release for that Herdr (the tag `herdr-<version>` of this
+repository, from raw.githubusercontent.com), checks it with `herdr-app check` and replaces the
+installed mod and `main-grouped` layout; Herdr reloads them at once, with your groups and folds
+kept. It needs `curl` (shipped with macOS, Windows 10 and later, and Linux) and `herdr-app` on
+`PATH`. Until a release for that Herdr is out, a dim `i` there says so and grouping keeps working.
+The mod asks GitHub only while the running app differs from the release it is built for, and
+installs only on a click. With Herdr on Windows running "This computer" in WSL (`wsl` in
+`settings.json`), the mod's programs run inside WSL and the button cannot update the Windows copy:
+use `./update.sh` from a checkout on Windows (Git Bash) instead.
+
+From a terminal, in the checkout (also for fixes to the same Herdr release):
 
 ```sh
 ./update.sh
 ```
 
-It runs `git pull --ff-only`, then `./install.sh`, which replaces its own earlier copy. When the
-running app is another release than the mod is built for, the dim `i` beside the Spaces header's
-`+` says so (built for X, running Y) and how to update; grouping keeps working meanwhile.
+It runs `git pull --ff-only`, then `./install.sh`, which replaces its own earlier copy.
 
 Asking the agent to "add" the layout again may install a renamed second copy, so ask it to
 replace the existing `grouped-spaces` and `main-grouped` files instead.
@@ -160,14 +174,17 @@ the header's `+` says why ([errors](docs/groups-file.md#errors)).
 - `mods/grouped-spaces/` is a copy of Herdr's shipped `sheet-side` mod (the sidebar) with hooks
   marked `grouped-spaces:` in `spaces.js` (the space list) and `main.js` (the note in the Spaces
   heading); `agents.js`, `menus.js` and `sidebar.js` are byte-identical copies, needed by
-  `main.js`. The grouping logic lives in `grouping.js`. `base/<version>/` keeps the pristine
+  `main.js`. The grouping logic lives in `grouping.js`, the update button in `update.js`, and
+  `files.json` lists the mod's files for the button's download. `base/<version>/` keeps the pristine
   shipped files with their source in `SOURCE.json`.
 - `scripts/rebase-herdr.sh <version>` merges a new Herdr release into the mod and bumps the pins.
   [RECIPE.md](RECIPE.md) describes the result for a rebuild from scratch.
 - CI runs `herdr-app check` and a real window, locally and with a remote machine, in the pinned
   release on every pull request and in the latest release weekly; a weekly run also checks the
-  pinned release on macOS and Windows, and a pull request that changes the pins checks the update
-  from the old release, mod and layout. See [CONTRIBUTING.md](CONTRIBUTING.md).
+  pinned release on macOS and Windows, and a pull request that changes the pins or the updater
+  checks the update from the old release, mod and layout, and the update button. A push to
+  master that changes the app pin tags the release `herdr-<app version>` for the button. See
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Provenance
 

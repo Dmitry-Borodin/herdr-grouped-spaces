@@ -12,7 +12,8 @@
   changes into the mod.
 - `mods/grouped-spaces/` is a copy of every shipped `sheet-side` `.js` file plus hooks, today in
   `spaces.js` and `main.js` only: mark every change with `// grouped-spaces:`, leave the other
-  copies byte-identical, and keep the grouping logic in `grouping.js` (no imports).
+  copies byte-identical, and keep the grouping logic in `grouping.js` (no imports) and the
+  update button in `update.js`. `files.json` lists the mod's files, sorted; the lint checks it.
 - `layouts/main-grouped.json` is generated: run `node scripts/make-layout.mjs`, do not edit it.
 - `docs/groups-file.md` is the public contract of the groups file; change it with the code.
 
@@ -40,7 +41,11 @@ scripts/herdr-upgrade-smoke.sh origin/master       # update from master's releas
 `mesa-vulkan-drivers` provides a software one); on macOS and Windows the window opens on your
 desktop. It installs with `install.sh` (and checks that it refuses a foreign layout), checks that
 the mods and layouts load cleanly, opens spaces on throwaway Git checkouts and checks
-`main-grouped` without and with a groups file. Screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy
+`main-grouped` without and with a groups file. Last it takes the update button's path without a
+click, on every system: the installed mod marked as built for another release, this checkout
+served as the release for the running app from a local folder (the same setup as the upgrade
+smoke's step 4, in `scripts/lib.sh`), and `herdr-app do grouped-spaces.update` until every file is
+installed. Screenshots, logs and a `preview.png` candidate land in `.build/herdr-smoke/`; copy
 that `preview.png` to the repository root when the sidebar's look changes.
 
 `herdr-remote-smoke.sh` (Linux, needs Docker without sudo and OpenSSH) runs the same checks on a
@@ -52,10 +57,13 @@ the update path: the base revision's pinned app and core with its mod and layout
 `install.sh`), a remote machine, a groups file on each machine, and this computer and a group
 folded by clicks; then this checkout's app and core in the same Herdr home with the old mod (a
 screenshot, judged only by the window coming up), then this checkout's `install.sh`: the groups,
-the folds and the remote machine, still on the old core, must show. It stops with a notice when
-both revisions pin the same release. The `Herdr upgrade` workflow runs it on pull requests that
-change `.herdr-version`, from the base branch, and by hand (`from` input). Output lands in
-`.build/herdr-upgrade/`.
+the folds and the remote machine, still on the old core, must show. Last, the update button: the
+installed mod is marked as built for another release, a local copy of this checkout is served as
+the release for the running app (`file://` through the mod's test-only `update.releases`), and a
+click must install it with the groups and folds intact. When both revisions pin the same release,
+the old mod on the new app is skipped. The `Herdr upgrade` workflow runs it on pull requests that
+change `.herdr-version`, `mods/grouped-spaces/update.js` or the script, from the base branch, and
+by hand (`from` input). Output lands in `.build/herdr-upgrade/`.
 
 The Herdr scripts use a throwaway home, so they never touch your own Herdr setup or keys.
 
@@ -85,6 +93,10 @@ App setup is [deferred by the maintainer](docs/tasks/herdr-update-bot.md).
 with the latest stable Rust and the Zig version from upstream's CI on Ubuntu 24.04, then runs the
 existing mod check and window smoke test. The app `ref` and separate `core-ref` default to `master`. Build duration and source commits
 appear in the job summary; screenshots and logs are artifacts.
+Releases for the update button are tags: on a push to master that changes `.herdr-version`,
+`.github/workflows/release-tag.yml` tags the commit `herdr-<app version>` unless that tag exists
+(tags are never moved); run it by hand to tag the current pin. Fixes for the same Herdr release
+reach users through `./update.sh`.
 `.herdr-version` pins each component's linux-x86_64 archive in its third column and the other
 targets' archives as `<target>=<sha256>` columns. To move to a newer release, replace the pins with
 the output of `scripts/herdr-install.sh pin`, run the checks, and say in the pull request what

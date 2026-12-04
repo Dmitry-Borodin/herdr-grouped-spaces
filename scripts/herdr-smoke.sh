@@ -299,6 +299,42 @@ if [ -d "$grouped_mod" ]; then
   fi
 fi
 
+# The update button's path without a click (macOS and Windows have no xdotool here): the
+# installed mod marked as built for another release, this checkout served as the release for the
+# running app from a local folder, and the mod's command `grouped-spaces.update`, sent until the
+# mod has found the release and installed it.
+if [ -d "$grouped_mod" ]; then
+  group 'Grouped Spaces: update from a release'
+  app_version="$("$app" --version | awk '{print $NF}')"
+  kill "$app_pid"
+  wait "$app_pid" 2>/dev/null || true
+  stale_for_update "$ROOT" "$sandbox/release" "$app_version"
+  "$app" >>"$out/herdr-app.log" 2>&1 &
+  app_pid=$!
+  deadline=$((SECONDS + 60))
+  until status_json "$deadline" >"$sandbox/status.json"; do
+    kill -0 "$app_pid" 2>/dev/null || die 'herdr-app exited during the restart'
+    [ "$SECONDS" -lt "$deadline" ] || die 'herdr-app window did not answer status within 60 s of the restart'
+    sleep 1
+  done
+  do_cmd layout.switch '{"name":"main-grouped"}' >/dev/null
+  deadline=$((SECONDS + 90))
+  until updated_to "$app_version" || [ "$SECONDS" -ge "$deadline" ]; do
+    do_cmd grouped-spaces.update '{}' >/dev/null 2>&1 || true
+    sleep 3
+  done
+  sleep 5 # the hot reload
+  missing="$(not_updated "$sandbox/release" "$app_version")"
+  endgroup
+  if [ -n "$missing" ]; then
+    annotate error "$grouped_mod/update.js" "the update did not install: $(printf '%s' "$missing" | tr '\n' ' ')"
+    failures=$((failures + 1))
+  else
+    printf 'Updated from a local release for Herdr %s\n' "$app_version"
+  fi
+  verify main-grouped main-grouped-updated
+fi
+
 for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do
   annotate error '' "Herdr wrote ${file#"$HERDR_APP_HOME"/}: $(head -c 2000 "$file")"
   failures=$((failures + 1))

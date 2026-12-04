@@ -15,6 +15,7 @@ import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared,
 // grouped-spaces: the groups file is read, never written; grouping.js has no imports.
 import { readTextFile, home } from "herdr";
 import { BUILT_FOR, FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js";
+import { Updater } from "./update.js";
 // Automatic order batches (space.move) a screen sends in any WINDOW ms: two screens that disagree
 // or writes that keep failing cost at most this much.
 const SENDS = 6;
@@ -381,16 +382,20 @@ export class SpaceList {
     this.sent = []; // when the last automatic batches went out, at most SENDS within WINDOW
     this.held = null; // why the last render saved no order: { why: "away" | "git" | "pace", machine, count }
     this.heldSince = null;
+    this.updater = new Updater(); // the update button, while the running app is another release
     try { this.groupsFolded = new Set(JSON.parse(localStorage.getItem("groups.folded") ?? "[]")); } catch { this.groupsFolded = new Set(); }
     const now = Date.now();
     this.rewind(now); // the clock's baseline, before the first read is stamped
-    if (!checking()) this.checkGroups(now, spaces(), cx);
+    if (checking()) return;
+    this.updater.listen(cx);
+    this.checkGroups(now, spaces(), cx);
   }
 
   // Read a machine's file again when its spaces or their folders change (at most every 5 s),
   // when its layout becomes ready, and every minute while the window is in front.
   checkGroups(now, sp, cx) {
     const sigs = signature(sp);
+    this.updater.check(now, cx);
     // A paced order is sent again once the budget allows, also without a change.
     if (this.held?.why === "pace" && this.sent.some((t) => now - t >= WINDOW)) cx.notify();
     const ready = {};
@@ -542,9 +547,9 @@ export class SpaceList {
   // for another Herdr release. Missing files only matter when no machine has one.
   groupsNote(t, running) {
     // A mod built for another Herdr release (`running`: updates().app.version) says so first.
-    const stale = running && running !== BUILT_FOR
-      ? `Grouped Spaces is built for Herdr ${BUILT_FOR}, but this is Herdr ${running}. Update Herdr and run ./update.sh in its checkout.`
-      : null;
+    // With a release for the running app, the note is a button that installs it (update.js).
+    const stale = running && running !== BUILT_FOR ? this.updater.text(running) : null;
+    const update = stale && this.updater.label(running);
     const files = Object.entries(this.groupFiles ?? {}).filter(([, f]) => f.state || f.error);
     if (!files.length && !stale) return null;
     const name = (m) => m || "This computer";
@@ -575,9 +580,15 @@ export class SpaceList {
     } else if (!stale) return null;
     text = [stale, text].filter(Boolean).join("\n\n");
     // Fills the gap so the mark sits just left of the +; a drawn "i", since fonts may lack "ⓘ".
-    return h_flex().id("groups-note").flex_1().min_w(0).justify_end().pr(4)
-      .child(h_flex().id("groups-note-mark").size(14).flex_none().rounded(7).border_1().border_color(t.dim)
-        .items_center().justify_center().text_size(9.5).font_bold().text_color(t.dim).tooltip(text).child("i"));
+    const note = h_flex().id("groups-note").flex_1().min_w(0).justify_end().pr(4);
+    if (update) {
+      const busy = this.updater.state.status === "updating";
+      return note.child(div().id("groups-update").min_w(0).px(6).py(2).rounded(6).truncate()
+        .text_color(busy ? t.dim : t.accent).when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+        .tooltip(text).on_click((_e, cx) => { cx.stop_propagation(); this.updater.install(cx); }).child(update));
+    }
+    return note.child(h_flex().id("groups-note-mark").size(14).flex_none().rounded(7).border_1().border_color(t.dim)
+      .items_center().justify_center().text_size(9.5).font_bold().text_color(t.dim).tooltip(text).child("i"));
   }
 
   // grouped-spaces: why no automatic order is sent now, or null. Not while a machine with a row is

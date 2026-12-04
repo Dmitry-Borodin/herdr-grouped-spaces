@@ -101,3 +101,20 @@ test("lint fails on privileged names in grouping.js, in code and in comments", (
     assert.match(r.output, RAW);
   }
 });
+
+test("lint fails when files.json does not list the mod's files", () => {
+  const r = lintWith("files.json", () => '["main.js", "mod.json"]\n');
+  assert.equal(r.status, 1, r.output);
+  assert.match(r.output, /files\.json: must list the mod's files, sorted/);
+});
+
+test("lint fails on privileged names other than exec in update.js", () => {
+  for (const name of ["hc", "fetch", "writeTextFile"]) {
+    const r = lintWith("update.js", `\n// never ${name}( here\n`);
+    assert.equal(r.status, 1, r.output);
+    assert.match(r.output, new RegExp(`update\\.js: must not use ${name}`));
+  }
+  const r = lintWith("update.js", `\nreadTextFile("/tmp/x");\n`);
+  assert.equal(r.status, 1, r.output);
+  assert.match(r.output, /update\.js: must not mention readTextFile/);
+});
