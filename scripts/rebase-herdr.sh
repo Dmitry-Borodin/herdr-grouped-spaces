@@ -120,9 +120,13 @@ node scripts/make-layout.mjs "$new"
 status=0
 for base in "base/$new"/sheet-side/*.js; do
   file="${base##*/}" ours="mods/grouped-spaces/${base##*/}"
-  if [ ! -e "$ours" ]; then
-    copied+=("$ROOT/$ours") # before the copy, so a partial one is listed too
-    cp -- "$base" "$ours"
+  if [ ! -e "$ours" ] && [ ! -L "$ours" ]; then
+    # Listed for recovery once the copy has left a file there, also a partial one.
+    if ! cp -- "$base" "$ours"; then
+      if [ -f "$ours" ] && [ ! -L "$ours" ]; then copied+=("$ROOT/$ours"); fi
+      die "cannot copy $base to $ours"
+    fi
+    copied+=("$ROOT/$ours")
     annotate notice "$ours" "new in Herdr $new; copied as shipped"
     continue
   fi
