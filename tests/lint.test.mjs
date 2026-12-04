@@ -65,6 +65,7 @@ for (const file of ["main.js", "spaces.js", "menus.js"]) {
 const READS = {
   "a third read": ["spaces.js", `\nreadTextFile("/tmp/x"); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
   "a third read through an alias": ["spaces.js", `\nconst look = readTextFile; look("/tmp/x"); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
+  "a read spread into an object": ["spaces.js", `\nconst spread = { ...readTextFile("/tmp/x") }; ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
   "the reader passed on": ["spaces.js", `\n[readTextFile].map((f) => f("/tmp/x")); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
   "a read in another file": ["main.js", `\nreadTextFile("/tmp/x"); ${M}\n`, /main\.js: must not mention readTextFile/],
   "the reader imported by another file": ["main.js", `\nimport { readTextFile } from "herdr"; ${M}\n`, /main\.js: imports from "herdr" beyond the base: readTextFile/],

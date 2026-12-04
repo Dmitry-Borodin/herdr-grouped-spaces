@@ -56,8 +56,9 @@ if (/^\s*import\b|\bimport\s*\(|\brequire\s*\(/m.test(grouping)) problem(`${MOD}
 
 // Least privilege, counted in the raw text.
 const RAW = "privileged names are counted in raw text, comments included; rephrase the comment";
-// Every mention, not only calls: an alias (const run = exec) would hide a call.
-const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
+// Every mention, not only calls: an alias (const run = exec) would hide a call. A property after a
+// single "." (x.exec) is not one; after a spread ("...exec") it is.
+const uses = (text, name) => (text.match(new RegExp(`(?<![\\w$])(?<!(?:^|[^.])\\.)${name}(?![\\w$])`, "gm")) ?? []).length;
 // The herdr API a file can reach: its base's imports, plus readTextFile and home in READER only, under
 // their own names, and no way around static imports.
 const READER = "spaces.js";

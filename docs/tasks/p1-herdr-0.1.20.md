@@ -14,7 +14,8 @@ Herdr's current `main` layout: the shipped window with only the spaces list grou
 - Rebase the mod onto the shipped `sheet-side` mod: `mods/grouped-spaces/` becomes a copy of the
   shipped `sheet-side` files it needs, with the existing grouping hooks (marked `grouped-spaces:`)
   ported into its `SpaceList`; `grouping.js` stays as is. `main-grouped` is the new `main` with only
-  node `spaces` showing `grouped-spaces` (its `props` kept).
+  node `spaces` showing `grouped-spaces`, without props: the mod defaults to the spaces part, and
+  Herdr keys a mod's saved state by its props, so folds saved with 0.1.18 stay.
 - `base/0.1.20/` holds the pristine shipped files; `base/0.1.18/` is removed.
 - Tooling follows: `rebase-herdr.sh`, `make-layout.mjs`, `lint.mjs`, the render test, the smoke
   scripts' pixel boxes, `.github/workflows/cross-os.yml` paths, `install.sh` if needed.

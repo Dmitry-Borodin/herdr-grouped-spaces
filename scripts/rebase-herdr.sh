@@ -40,11 +40,16 @@ commit="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || die "no tag v$new in $UPSTREAM"
 
 # The inventory: every file of the shipped sheet-side mod at that commit, and the main layout.
+# Listed in full first, so a failed listing never passes for a short one.
 declare -A upstream=([layouts/main.json]=defaults/layouts/main.json)
+git -C "$src" ls-tree "$commit" "$SHEET/" >"$staging/listing" || die "cannot list $SHEET at v$new"
 while IFS=$'\t' read -r meta from; do
-  [ "${meta#* blob }" != "$meta" ] || die "$from in v$new is not a plain file; extend rebase-herdr.sh"
-  upstream[sheet-side/${from##*/}]="$from"
-done < <(git -C "$src" ls-tree "$commit" "$SHEET/")
+  # <mode> <type> <object>: only regular files (a symlink is a blob too, mode 120000).
+  case "$meta" in
+    '100644 blob '* | '100755 blob '*) upstream[sheet-side/${from##*/}]="$from" ;;
+    *) die "$from in v$new is not a regular file ($meta); extend rebase-herdr.sh" ;;
+  esac
+done <"$staging/listing"
 [ -n "${upstream[sheet-side/main.js]:-}" ] || die "v$new has no $SHEET/main.js"
 files='{}'
 for path in "${!upstream[@]}"; do
@@ -57,8 +62,18 @@ jq -n --arg repo "$UPSTREAM" --arg tag "v$new" --arg commit "$commit" --argjson 
   '{repository: $repo, tag: $tag, commit: $commit, license: "Apache-2.0", files: ($files | to_entries | sort_by(.key) | from_entries)}' >"$staging/base/SOURCE.json"
 mv -- "$staging/base" "base/$new"
 rm -rf -- "$staging"
-# From here on a failure leaves base/$new behind, and a rerun refuses while it exists.
-trap 'status=$?; [ "$status" -eq 0 ] || printf "rebase-herdr.sh: stopped; remove base/%s and restore the files above (git checkout -- mods layouts .herdr-version README.md) before a rerun\n" "$new" >&2' EXIT
+# From here on a failure leaves base/$new behind, and a rerun refuses while it exists. Files this run
+# copies into the mod (new upstream) are listed for removal too.
+copied=()
+# shellcheck disable=SC2317 # run by the EXIT trap
+stopped() {
+  local status=$?
+  [ "$status" -eq 0 ] && return
+  printf 'rebase-herdr.sh: stopped; before a rerun remove %s' "$ROOT/base/$new" >&2
+  [ ${#copied[@]} -eq 0 ] || printf ' and the copied %s' "${copied[*]}" >&2
+  printf ', and restore the files above (git checkout -- mods layouts .herdr-version README.md)\n' >&2
+}
+trap stopped EXIT
 printf 'Fetched %s v%s (%s) into base/%s\n' "$UPSTREAM" "$new" "${commit:0:8}" "$new"
 
 # Pin the release CI tests with: the app line from the upstream manifest, for linux-x86_64 and every
@@ -104,6 +119,7 @@ for base in "base/$new"/sheet-side/*.js; do
   file="${base##*/}" ours="mods/grouped-spaces/${base##*/}"
   if [ ! -e "$ours" ]; then
     cp -- "$base" "$ours"
+    copied+=("$ROOT/$ours")
     annotate notice "$ours" "new in Herdr $new; copied as shipped"
     continue
   fi
