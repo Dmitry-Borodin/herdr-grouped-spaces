@@ -178,6 +178,9 @@ for _ in $(seq 50); do [ -s "$sandbox/display" ] && break; sleep 0.1; done
 [ -s "$sandbox/display" ] || die "Xvfb did not start (see $out/xvfb.log)"
 DISPLAY=":$(tr -d '[:space:]' <"$sandbox/display")"
 export DISPLAY
+# Started here, with this script's environment: a core the app starts puts the login shell's PATH
+# first (herdr-core 0.1.23), so it would run the system's ssh, not the wrapper above.
+with_timeout 30 hc server start >"$out/core-start.log" 2>&1 || { cat "$out/core-start.log" >&2; die 'hc server start failed'; }
 "$app" >"$out/herdr-app.log" 2>&1 &
 app_pid=$!
 
