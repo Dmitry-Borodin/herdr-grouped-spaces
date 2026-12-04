@@ -257,7 +257,7 @@ wait_order() {
     sleep 0.5
   done
   printf '%s (%s): %s\n' "${1:-This computer}" "$3" "$got"
-  [ "$got" = "$2" ] || fail "${1:-This computer} ($3): order is '$got', expected '$2'" mods/grouped-spaces/main.js
+  [ "$got" = "$2" ] || fail "${1:-This computer} ($3): order is '$got', expected '$2'" mods/grouped-spaces/spaces.js
 }
 
 # show <label>: start main-grouped fresh (its mods read the groups files at once), check that it
@@ -283,7 +283,7 @@ shot() { with_timeout 20 "$app" shot "$out/shot-$1.png" >/dev/null || fail "no s
 acme_color='#3b6fd8' website_color='#2f9e6e'
 header_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" count "$out/shot-$1.png" 0 70 268 330 "$acme_color" "$website_color"; }
 # The note just left of the header's +: pixels in its box other than the background.
-note_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" ink "$out/shot-$1.png" 205 50 30 22; }
+note_pixels() { "$node" "$ROOT/scripts/png-tool.mjs" ink "$out/shot-$1.png" 200 50 28 22; }
 
 group '1. No groups file on either machine'
 show flat
@@ -335,10 +335,10 @@ endgroup
 group 'Group headers and the note'
 for label in flat grouped invalid; do printf 'Group dot pixels (%s): %s\n' "$label" "$(header_pixels "$label")"; done
 jq -e 'all(.[]; . >= 20)' <<<"$(header_pixels grouped)" >/dev/null ||
-  fail "grouped: remote group headers are not drawn (dot pixels: $(header_pixels grouped))" mods/grouped-spaces/main.js
+  fail "grouped: remote group headers are not drawn (dot pixels: $(header_pixels grouped))" mods/grouped-spaces/spaces.js
 for label in flat invalid; do
   jq -e 'all(.[]; . == 0)' <<<"$(header_pixels "$label")" >/dev/null ||
-    fail "$label: group colors are drawn without a usable file: $(header_pixels "$label")" mods/grouped-spaces/main.js
+    fail "$label: group colors are drawn without a usable file: $(header_pixels "$label")" mods/grouped-spaces/spaces.js
 done
 # Without a usable file anywhere (1) and with an invalid one (3) the note shows; with the remote
 # file usable (2) a missing local file is not worth one. A drawn "i" in a circle is about 70 pixels.
@@ -346,9 +346,9 @@ for label in flat grouped invalid; do
   n="$(note_pixels "$label")"
   printf 'Note pixels (%s): %s\n' "$label" "$n"
   if [ "$label" = grouped ]; then
-    [ "$n" -eq 0 ] || fail "grouped: a note beside the header's + ($n pixels), but the remote file is usable" mods/grouped-spaces/main.js
+    [ "$n" -eq 0 ] || fail "grouped: a note beside the header's + ($n pixels), but the remote file is usable" mods/grouped-spaces/spaces.js
   else
-    [ "$n" -ge 20 ] || fail "$label: no note beside the header's + ($n pixels)" mods/grouped-spaces/main.js
+    [ "$n" -ge 20 ] || fail "$label: no note beside the header's + ($n pixels)" mods/grouped-spaces/spaces.js
   fi
 done
 endgroup

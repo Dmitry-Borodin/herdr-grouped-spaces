@@ -12,8 +12,7 @@ on:
       - scripts/lib.sh
       - scripts/herdr-check.sh
       - tests/**
-      - mods/grouped-spaces/grouping.js
-      - mods/grouped-spaces/main.js
+      - mods/grouped-spaces/**
       - install.sh
       - scripts/herdr-install.sh
       - scripts/herdr-smoke.sh

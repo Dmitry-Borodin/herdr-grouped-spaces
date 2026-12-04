@@ -2,10 +2,13 @@
 // Repository rules the generic checks do not cover. Reports every problem, then exits 1 if any.
 //   - base/<version>/ files match the checksums in their SOURCE.json;
 //   - layouts/main-grouped.json is what scripts/make-layout.mjs builds;
+//   - the mod holds a copy of every shipped sheet-side .js file in the pinned base, plus grouping.js
+//     and mod.json, and nothing else;
 //   - grouping.js has no imports (it runs unchanged in Node and Herdr);
-//   - least privilege: main.js mentions exec, hc, fetch and writeTextFile exactly as often as
-//     the shipped base, and nothing else in the mod mentions them. Counted in the raw text,
-//     comments and strings included: no lexer to fool, so a comment naming one is rephrased;
+//   - least privilege: each copied file mentions exec, hc, fetch and writeTextFile exactly as often
+//     as its shipped base, and grouping.js not at all. Counted in the raw text, comments and
+//     strings included: no lexer to fool, so a comment naming one is rephrased. The only file
+//     reads are the two groups file reads in spaces.js;
 //   - every hunk that differs from the base carries a "grouped-spaces:" marker.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -36,8 +39,8 @@ for (const dir of readdirSync(join(root, "base"))) {
     if (actual !== sha256) problem(file, `SHA-256 ${actual} differs from ${source}`);
   }
 }
-const baseMain = version && `base/${version}/spaces/main.js`;
-if (version && !existsSync(join(root, baseMain))) problem(baseMain, `missing: .herdr-version pins app ${version}`);
+const baseDir = version && `base/${version}/sheet-side`;
+if (version && !existsSync(join(root, baseDir, "main.js"))) problem(`${baseDir}/main.js`, `missing: .herdr-version pins app ${version}`);
 
 // Generated layout.
 if (version) {
@@ -56,29 +59,9 @@ const RAW = "privileged names are counted in raw text, comments included; rephra
 const count = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}\\s*\\(`, "g")) ?? []).length;
 // Every mention, not only calls: an alias (const run = exec) would hide a call.
 const uses = (text, name) => (text.match(new RegExp(`(?<![\\w.$])${name}(?![\\w$])`, "g")) ?? []).length;
-const main = read(`${MOD}/main.js`);
-if (version && existsSync(join(root, baseMain))) {
-  const base = read(baseMain);
-  for (const name of PRIVILEGED) {
-    const [ours, theirs] = [uses(main, name), uses(base, name)];
-    if (ours !== theirs) problem(`${MOD}/main.js`, `mentions ${name} ${ours} times, the shipped base ${theirs} (${RAW} if it is one)`);
-  }
-  // Every changed hunk is marked.
-  let diff = "";
-  try {
-    execFileSync("git", ["diff", "--no-index", "--no-color", "-U0", join(root, baseMain), join(root, MOD, "main.js")], { encoding: "utf8" });
-  } catch (e) {
-    if (e.status !== 1) problem(`${MOD}/main.js`, `git diff failed: ${e.message}`);
-    diff = e.stdout ?? "";
-  }
-  for (const hunk of diff.split(/^@@/m).slice(1)) {
-    const where = hunk.slice(0, hunk.indexOf("@@")).trim();
-    const added = hunk.split("\n").filter((l) => l.startsWith("+")).join("\n");
-    if (!added.includes("grouped-spaces:")) problem(`${MOD}/main.js`, `change at ${where} has no "grouped-spaces:" marker`);
-  }
-}
-// The herdr API the mod can reach: the base's imports plus exactly readTextFile and home, under
+// The herdr API a file can reach: its base's imports plus at most readTextFile and home, under
 // their own names, and no way around static imports.
+const EXTRA = new Set(["readTextFile", "home"]);
 const herdrImports = (text) => {
   const names = new Set();
   for (const m of text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']herdr["']/g)) {
@@ -87,20 +70,47 @@ const herdrImports = (text) => {
   return names;
 };
 const importSources = (text) => new Set([...text.matchAll(/^\s*import\b[^"']*["']([^"']+)["']/gm)].map((m) => m[1]));
-if (version && existsSync(join(root, baseMain))) {
-  const base = read(baseMain);
-  const expected = new Set([...herdrImports(base), "readTextFile", "home"]);
-  const actual = herdrImports(main);
-  const renamed = [...actual].filter((n) => /\sas\s/.test(n));
-  if (renamed.length) problem(`${MOD}/main.js`, `renames herdr imports: ${renamed.join(", ")}`);
-  const extra = [...actual].filter((n) => !expected.has(n));
-  const missing = [...expected].filter((n) => !actual.has(n));
-  if (extra.length) problem(`${MOD}/main.js`, `imports from "herdr" beyond the base plus readTextFile and home: ${extra.join(", ")}`);
-  if (missing.length) problem(`${MOD}/main.js`, `does not import from "herdr": ${missing.join(", ")}`);
-  const sources = [...importSources(main)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js");
-  if (sources.length) problem(`${MOD}/main.js`, `imports modules the base does not: ${sources.join(", ")}`);
+// Editor helpers herdr-app check writes into the folder (ignored by Git) are not the mod's.
+const modFiles = readdirSync(join(root, MOD)).filter((f) => f !== "jsconfig.json" && !f.endsWith(".d.ts"));
+const jsFiles = modFiles.filter((f) => f.endsWith(".js"));
+const shipped = version && existsSync(join(root, baseDir)) ? readdirSync(join(root, baseDir)).filter((f) => f.endsWith(".js")) : [];
+for (const file of shipped) if (!modFiles.includes(file)) problem(`${MOD}/${file}`, `missing: a copy of ${baseDir}/${file}`);
+if (!modFiles.includes("mod.json")) problem(`${MOD}/mod.json`, "missing");
+for (const file of modFiles) {
+  if (file !== "mod.json" && file !== "grouping.js" && !shipped.includes(file)) problem(`${MOD}/${file}`, `neither grouping.js, mod.json nor a copy of a file in ${baseDir}`);
 }
-for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js"))) {
+for (const file of jsFiles.filter((f) => shipped.includes(f))) {
+  const ours = `${MOD}/${file}`, theirs = `${baseDir}/${file}`;
+  const text = read(ours), base = read(theirs);
+  for (const name of PRIVILEGED) {
+    const [a, b] = [uses(text, name), uses(base, name)];
+    if (a !== b) problem(ours, `mentions ${name} ${a} times, the shipped base ${b} (${RAW} if it is one)`);
+  }
+  // Every changed hunk is marked.
+  let diff = "";
+  try {
+    execFileSync("git", ["diff", "--no-index", "--no-color", "-U0", join(root, theirs), join(root, ours)], { encoding: "utf8" });
+  } catch (e) {
+    if (e.status !== 1) problem(ours, `git diff failed: ${e.message}`);
+    diff = e.stdout ?? "";
+  }
+  for (const hunk of diff.split(/^@@/m).slice(1)) {
+    const where = hunk.slice(0, hunk.indexOf("@@")).trim();
+    const added = hunk.split("\n").filter((l) => l.startsWith("+")).join("\n");
+    if (!added.includes("grouped-spaces:")) problem(ours, `change at ${where} has no "grouped-spaces:" marker`);
+  }
+  const expected = new Set([...herdrImports(base), ...EXTRA]);
+  const actual = herdrImports(text);
+  const renamed = [...actual].filter((n) => /\sas\s/.test(n));
+  if (renamed.length) problem(ours, `renames herdr imports: ${renamed.join(", ")}`);
+  const extra = [...actual].filter((n) => !expected.has(n));
+  const missing = [...herdrImports(base)].filter((n) => !actual.has(n));
+  if (extra.length) problem(ours, `imports from "herdr" beyond the base plus readTextFile and home: ${extra.join(", ")}`);
+  if (missing.length) problem(ours, `does not import from "herdr": ${missing.join(", ")}`);
+  const sources = [...importSources(text)].filter((src) => !importSources(base).has(src) && src !== "./grouping.js");
+  if (sources.length) problem(ours, `imports modules the base does not: ${sources.join(", ")}`);
+}
+for (const file of jsFiles) {
   const text = read(`${MOD}/${file}`);
   if (/import\s*\*\s*as\b/.test(text)) problem(`${MOD}/${file}`, "must not use import * as");
   if (/import\s+[\w$]+\s*(,\s*\{[^}]*\})?\s*from\s*["']herdr["']/.test(text)) problem(`${MOD}/${file}`, 'must not default-import "herdr"');
@@ -109,17 +119,14 @@ for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js"))
   if (/\bFunction\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not call Function(");
   if (/\bglobalThis\b/.test(text)) problem(`${MOD}/${file}`, "must not reach globalThis");
 }
-// Every read is of the groups file: the only readTextFile( calls are these two.
+for (const name of PRIVILEGED) if (uses(grouping, name)) problem(`${MOD}/grouping.js`, `must not use ${name} (${RAW} if it is one)`);
+// Every read is of the groups file: the only readTextFile( calls in the mod are these two, in spaces.js.
+const READER = "spaces.js";
 const READS = ["readTextFile(FILE, { on: m })", "readTextFile(`${home().replace(/\\/+$/, \"\")}/${FILE}`)"];
-for (const call of READS) if (!main.includes(call)) problem(`${MOD}/main.js`, `expected the groups file read ${call}`);
-for (const file of readdirSync(join(root, MOD)).filter((f) => f.endsWith(".js") && f !== "main.js")) {
-  const text = read(`${MOD}/${file}`);
-  for (const name of PRIVILEGED) if (uses(text, name)) problem(`${MOD}/${file}`, `must not use ${name} (${RAW} if it is one)`);
-  if (/\breadTextFile\s*\(/.test(text)) problem(`${MOD}/${file}`, "must not read files");
-}
-// Only main.js reads files, and only the groups file.
-const reads = count(main, "readTextFile");
-if (reads !== READS.length) problem(`${MOD}/main.js`, `expected ${READS.length} readTextFile( calls (the groups file here and remote), found ${reads}`);
+const reader = jsFiles.includes(READER) ? read(`${MOD}/${READER}`) : "";
+for (const call of READS) if (!reader.includes(call)) problem(`${MOD}/${READER}`, `expected the groups file read ${call}`);
+const reads = jsFiles.reduce((n, file) => n + count(read(`${MOD}/${file}`), "readTextFile"), 0);
+if (reads !== READS.length) problem(MOD, `expected ${READS.length} readTextFile( calls (the groups file here and remote, in ${READER}), found ${reads}`);
 
 if (problems.length) {
   for (const p of problems) console.error(p);

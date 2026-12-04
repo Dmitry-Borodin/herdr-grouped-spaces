@@ -48,7 +48,7 @@ A group:
 |---|---|---|
 | `id` | yes | `[A-Za-z0-9._-]{1,64}`, unique in the file. It also remembers whether the group is folded. |
 | `title` | no | What the header shows (its first 80 characters). Default: `id`. |
-| `color` | no | The header's dot: `#rrggbb` or a Herdr theme color name such as `ansi4` or `accent` (`ansi1` to `ansi6` are drawn with Herdr's avatar colors). Anything else gives the dim dot. |
+| `color` | no | The header's mark: `#rrggbb` or a Herdr theme color name such as `ansi4` or `accent` (`ansi1` to `ansi6` are drawn as on the spaces' own marks, which follow Settings › Look › Space marks). Anything else gives the dim mark. |
 | `main` | no | The project's main checkout, a path; its space comes first in the group. Default: the first of `folders`. |
 | `folders` | one of these two | Paths. A space belongs to the group when its folder is one of them or inside one. |
 | `spaces` | one of these two | Space ids as `herdr-app ls` shows them; on a remote machine with or without the `<machine>/` prefix. |

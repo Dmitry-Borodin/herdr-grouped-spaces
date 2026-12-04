@@ -216,7 +216,7 @@ if [ -d "$grouped_mod" ]; then
   # What Herdr's own sidebar does with these spaces: worktrees under their checkout, else as made.
   shipped='notes website redesign private acme feature-x'
   if [ "$flat" != "$shipped" ]; then
-    annotate error "$grouped_mod/main.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
+    annotate error "$grouped_mod/spaces.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
     failures=$((failures + 1))
   fi
   endgroup
@@ -257,7 +257,7 @@ if [ -d "$grouped_mod" ]; then
     sleep 0.5
   done
   if [ "$grouped" != "$expected" ]; then
-    annotate error "$grouped_mod/main.js" "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
+    annotate error "$grouped_mod/spaces.js" "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
     failures=$((failures + 1))
   else
     printf 'Grouped order: %s\n' "$grouped"
@@ -267,12 +267,12 @@ if [ -d "$grouped_mod" ]; then
   grouped_pixels="$(header_pixels "$out/shot-main-grouped-groups.png")"
   printf 'Group dot pixels: flat %s, grouped %s\n' "$flat_pixels" "$grouped_pixels"
   if ! jq -e 'all(.[]; . == 0)' <<<"$flat_pixels" >/dev/null; then
-    annotate error "$grouped_mod/main.js" "the flat sidebar shows group colors: $flat_pixels"
+    annotate error "$grouped_mod/spaces.js" "the flat sidebar shows group colors: $flat_pixels"
     failures=$((failures + 1))
   fi
-  # An 8 px dot is about 30 pixels of its exact color; fewer means no header was drawn.
+  # A 9 px mark is about 60 pixels of its exact color; fewer means no header was drawn.
   if ! jq -e 'all(.[]; . >= 20)' <<<"$grouped_pixels" >/dev/null; then
-    annotate error "$grouped_mod/main.js" "group headers are not drawn (dot pixels: $grouped_pixels)"
+    annotate error "$grouped_mod/spaces.js" "group headers are not drawn (dot pixels: $grouped_pixels)"
     failures=$((failures + 1))
   fi
   # The gallery picture: the sidebar and the start of the terminal, from the real window.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Build layouts/main-grouped.json from the pristine shipped main layout in base/<version>/:
-// the `spaces` block shows the grouped-spaces mod, and cloned_from records the source, as
-// Herdr's own layout.clone does. Everything else stays as shipped.
+// the `spaces` block shows the grouped-spaces mod instead of the shipped sheet-side (its props, the
+// `spaces` part, kept), and cloned_from records the source, as Herdr's own layout.clone does.
+// Everything else stays as shipped.
 //
 //   node scripts/make-layout.mjs [--check] [version]   version: default the app in .herdr-version
 import { readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +11,8 @@ import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const OUTPUT = "layouts/main-grouped.json";
+// The shipped mod whose `spaces` part grouped-spaces is a copy of.
+export const SHIPPED_MOD = "sheet-side";
 
 export function pinnedVersion() {
   const line = readFileSync(join(root, ".herdr-version"), "utf8").split("\n").find((l) => /^app\s/.test(l));
@@ -22,7 +25,9 @@ export function makeLayout(version) {
   let found = 0;
   const visit = (node) => {
     if (node?.id === "spaces") {
-      if (node.content?.mod !== "spaces") throw new Error(`base ${version}: node "spaces" does not show the spaces mod`);
+      if (node.content?.mod !== SHIPPED_MOD || node.content?.props?.part !== "spaces") {
+        throw new Error(`base ${version}: node "spaces" does not show the ${SHIPPED_MOD} mod's spaces part`);
+      }
       node.content.mod = "grouped-spaces";
       found++;
     }

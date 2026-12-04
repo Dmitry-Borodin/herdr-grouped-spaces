@@ -51,13 +51,22 @@ const VIOLATIONS = {
   "a call in an unterminated comment": [`\n${M}\n/* exec("sh")\n`, mentions("exec")],
   "an extra groups file read": [`\nreadTextFile("/etc/passwd"); ${M}\n`, /expected 2 readTextFile\( calls .*found 3/],
 };
-for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
-  test(`lint fails on ${name} in main.js`, () => {
-    const r = lintWith("main.js", extra);
-    assert.equal(r.status, 1, r.output);
-    assert.match(r.output, message);
-  });
+// main.js and spaces.js carry hooks; menus.js is a copy kept byte-identical to the shipped one.
+for (const file of ["main.js", "spaces.js", "menus.js"]) {
+  for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
+    test(`lint fails on ${name} in ${file}`, () => {
+      const r = lintWith(file, extra);
+      assert.equal(r.status, 1, r.output);
+      assert.match(r.output, message);
+    });
+  }
 }
+
+test("lint fails on an unmarked change in a copied file", () => {
+  const r = lintWith("sidebar.js", "\nconst unmarked = 1;\n");
+  assert.equal(r.status, 1, r.output);
+  assert.match(r.output, /sidebar\.js: change at .* has no "grouped-spaces:" marker/);
+});
 
 test("lint fails on privileged names in grouping.js, in code and in comments", () => {
   for (const extra of [`\nconst f = "/*"; fetch(f); // */\n`, "\n// never fetch( here\n"]) {
