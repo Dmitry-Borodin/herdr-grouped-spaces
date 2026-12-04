@@ -9,7 +9,8 @@
 # (a main checkout, a nested repo, linked worktrees, a plain folder), so main-grouped first shows
 # the flat fallback (no groups file). Then a groups file is written and main-grouped shown again:
 # the flat order must be the shipped sidebar's, the grouped one the expected order, and the group
-# headers' dot colors must show in the grouped screenshot only. preview.png is cut from that window.
+# headers' dot colors must show in the grouped screenshot only, and again once the sidebar is
+# resized to the narrow rail. preview.png is cut from the grouped window before that.
 # On Windows the groups file names the same folders in their Windows form.
 #
 #   herdr-smoke.sh BIN_DIR [OUT_DIR]   BIN_DIR from herdr-install.sh; OUT_DIR gets screenshots
@@ -216,7 +217,7 @@ if [ -d "$grouped_mod" ]; then
   # What Herdr's own sidebar does with these spaces: worktrees under their checkout, else as made.
   shipped='notes website redesign private acme feature-x'
   if [ "$flat" != "$shipped" ]; then
-    annotate error "$grouped_mod/main.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
+    annotate error "$grouped_mod/spaces.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
     failures=$((failures + 1))
   fi
   endgroup
@@ -257,7 +258,7 @@ if [ -d "$grouped_mod" ]; then
     sleep 0.5
   done
   if [ "$grouped" != "$expected" ]; then
-    annotate error "$grouped_mod/main.js" "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
+    annotate error "$grouped_mod/spaces.js" "grouped space order is '$grouped', expected '$expected' (flat: '$flat')"
     failures=$((failures + 1))
   else
     printf 'Grouped order: %s\n' "$grouped"
@@ -267,16 +268,35 @@ if [ -d "$grouped_mod" ]; then
   grouped_pixels="$(header_pixels "$out/shot-main-grouped-groups.png")"
   printf 'Group dot pixels: flat %s, grouped %s\n' "$flat_pixels" "$grouped_pixels"
   if ! jq -e 'all(.[]; . == 0)' <<<"$flat_pixels" >/dev/null; then
-    annotate error "$grouped_mod/main.js" "the flat sidebar shows group colors: $flat_pixels"
+    annotate error "$grouped_mod/spaces.js" "the flat sidebar shows group colors: $flat_pixels"
     failures=$((failures + 1))
   fi
-  # An 8 px dot is about 30 pixels of its exact color; fewer means no header was drawn.
+  # A 9 px mark is about 60 pixels of its exact color; fewer means no header was drawn.
   if ! jq -e 'all(.[]; . >= 20)' <<<"$grouped_pixels" >/dev/null; then
-    annotate error "$grouped_mod/main.js" "group headers are not drawn (dot pixels: $grouped_pixels)"
+    annotate error "$grouped_mod/spaces.js" "group headers are not drawn (dot pixels: $grouped_pixels)"
     failures=$((failures + 1))
   fi
   # The gallery picture: the sidebar and the start of the terminal, from the real window.
   "$node" "$ROOT/scripts/png-tool.mjs" crop "$out/shot-main-grouped-groups.png" "$out/preview.png" 0 0 720 380
+  # The narrow rail: the sidebar resized as its own fold button does. Each group header is then a
+  # flat bar in its color, 12x3 px (about 32 pixels), where the open sidebar draws a 9x9 square: the
+  # bar's shape tells the rail from a sidebar that stayed open (or a stale frame), and its area from a
+  # stray line or scattered pixels.
+  if result="$(do_cmd layout.resize '{"id":"sidebar","px":44}' 2>&1)"; then
+    sleep 2
+    with_timeout 20 "$app" shot "$(native_path "$out/shot-main-grouped-rail.png")" >/dev/null
+    rail_marks="$("$node" "$ROOT/scripts/png-tool.mjs" size "$out/shot-main-grouped-rail.png" 0 70 80 310 "$acme_color" "$website_color")"
+    rail_pixels="$("$node" "$ROOT/scripts/png-tool.mjs" count "$out/shot-main-grouped-rail.png" 0 70 80 310 "$acme_color" "$website_color")"
+    printf 'Group marks on the rail: sizes (width, height) %s, pixels %s\n' "$rail_marks" "$rail_pixels"
+    if ! jq -e 'all(.[]; . != null and .[0] >= 8 and .[1] <= 4)' <<<"$rail_marks" >/dev/null ||
+      ! jq -e 'all(.[]; . >= 20)' <<<"$rail_pixels" >/dev/null; then
+      annotate error "$grouped_mod/spaces.js" "the rail does not show group bars (mark sizes: $rail_marks, pixels: $rail_pixels)"
+      failures=$((failures + 1))
+    fi
+  else
+    annotate error '' "layout.resize of the sidebar failed: $result"
+    failures=$((failures + 1))
+  fi
 fi
 
 for file in "$HERDR_APP_HOME"/*.error "$HERDR_APP_HOME"/layouts/*.error; do

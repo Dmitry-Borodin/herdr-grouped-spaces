@@ -19,6 +19,16 @@ export const run = (name, args) => { env.runs.push([name, args]); return null; }
 export const openOverlay = (spec) => { env.runs.push(["openOverlay", spec]); };
 export const home = () => env.home;
 export const checking = () => false;
+// The sheet-side mod's other imports: its spaces part reads props and layoutOptions only.
+export const props = () => env.props;
+export const layoutOptions = () => env.layoutOptions;
+export const keys = () => [];
+export const agents = () => [];
+export const terminals = () => [];
+export const focused = () => null;
+export const updates = () => ({ app: {} });
+export const setAgentOrder = () => {};
+export const closeOverlay = () => {};
 export const hc = async (args) => { env.privileged.push(["hc", args]); return { code: 0, stdout: '{"machines":[]}', stderr: "" }; };
 // env.exec(program, args, options), when a test sets it, answers; otherwise exec rejects.
 export const exec = async (...args) => {

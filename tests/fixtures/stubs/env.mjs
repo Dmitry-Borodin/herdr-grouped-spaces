@@ -5,6 +5,7 @@ export function fresh(overrides = {}) {
   for (const k of Object.keys(env)) delete env[k];
   Object.assign(env, {
     spaces: [], machines: [{ name: null, layout: "ready" }], panes: [], layout: null,
+    props: null, layoutOptions: {}, // main-grouped's block has no props (see make-layout.mjs)
     shared: {}, home: "/home/test", files: {}, window: { active: true, visible: true },
     runs: [], reads: [], privileged: [],
   }, overrides);

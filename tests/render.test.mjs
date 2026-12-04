@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// The sidebar view, with Herdr's modules replaced by recording stubs (tests/fixtures/stubs), as Herdr's
-// own scripts/spaces.test.ts does. The differential tests run the pristine shipped mod from
-// base/ next to ours: without a usable groups file both must draw and do the same.
+// The sidebar's spaces part, with Herdr's modules replaced by recording stubs (tests/fixtures/stubs), as
+// Herdr's own scripts/spaces.test.ts does. The differential tests run the pristine shipped sheet-side
+// mod from base/ next to ours: without a usable groups file both must draw and do the same.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { pinnedVersion } from "../scripts/make-layout.mjs";
+import { makeLayout, pinnedVersion } from "../scripts/make-layout.mjs";
 
 register("./fixtures/stubs/hooks.mjs", import.meta.url);
 const { env, fresh, plain, findById, texts, idOf, calls, children, handlers } = await import("./fixtures/stubs/env.mjs");
-const { default: Base } = await import(`../base/${pinnedVersion()}/spaces/main.js`);
+const { default: Base } = await import(`../base/${pinnedVersion()}/sheet-side/main.js`);
 const { default: Grouped } = await import("../mods/grouped-spaces/main.js");
+const { SpaceList } = await import("../mods/grouped-spaces/spaces.js");
 const { FILE, parseGroups } = await import("../mods/grouped-spaces/grouping.js");
 
 const LOCAL_FILE = `/home/test/${FILE}`;
@@ -32,13 +33,26 @@ async function mount(Mod, spaces, { files = {}, store = storage(), machines, git
   globalThis.localStorage = store;
   const tasks = [];
   const cx = { notified: 0, timer: { every() {} }, notify() { this.notified++; }, spawn(fn) { tasks.push(fn(cx)); } };
-  const view = new Mod();
-  view.init({}, cx);
+  const view = sidebar(Mod, cx);
   const learn = (list = spaces) => { for (const s of list) learnGit(view, s); };
   if (git) learn();
   const settle = async () => { while (tasks.length) await tasks.shift(); };
   await settle();
   return { view, cx, settle, store, learn };
+}
+
+// The sidebar's spaces part (props().part is "spaces"). Tests reach its space list through the
+// returned view, and render and scroll through the whole part.
+function sidebar(Mod, cx) {
+  const part = new Mod();
+  part.init({}, cx);
+  return new Proxy(part.spaces, {
+    get(list, k) {
+      if (k === "render") return () => part.render();
+      if (k === "scroll") return part.scroll;
+      return Reflect.get(list, k);
+    },
+  });
 }
 
 // What the shipped mod's git check would have stored for a space's place: null for no repo.
@@ -154,7 +168,7 @@ test("groups: headers in file order, members indented, empty groups hidden, orde
   const indented = items.map((el) => calls(el).some((c) => c[0] === "ml" && c[1] === 12));
   assert.deepEqual(indented, [false, true, true, true, true, false, true, false]);
   assert.deepEqual(texts(items[0]), ["Acme"]);
-  assert.ok(children(items[0]).some((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg" && x[1] === "#5b8def")));
+  assert.ok(children(items[0]).some((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg" && x[1] === "t.ansi4")));
   assert.equal(findById(second, "groups-note"), null);
   // The batch landed: the next render asks for nothing.
   env.runs.length = 0;
@@ -208,6 +222,32 @@ test("groups: folding hides members, shows a count and attention, and is kept pe
   assert.equal(again.view.groupsFolded.has('[null,"tools"]'), true);
   handlers(list(again.view.render())[0]).on_click({}, cx);
   assert.deepEqual(JSON.parse(store.map.get("groups.folded")).sort(), ['[null,"acme"]', '[null,"tools"]']);
+});
+
+// Herdr keys a mod's local store by mod name and props (src/mods.rs, mod_store_path): no props is
+// data/<mod>/store.json, any props a store-<hash>.json beside it.
+const storeFile = (content) => `data/${content.mod}/${content.props == null ? "store.json" : "store-<hash of props>.json"}`;
+
+test("upgrade from 0.1.18: main-grouped keeps its store, and the folds and reconnects saved there show", async () => {
+  // Before Herdr 0.1.19, main-grouped's spaces block was {"mod": "grouped-spaces"}.
+  const find = (node) => (node?.id === "spaces" ? node : (node?.children ?? []).map(find).find(Boolean));
+  const now = find(JSON.parse(makeLayout(pinnedVersion()))).content;
+  assert.equal(storeFile(now), storeFile({ mod: "grouped-spaces" }));
+  // That store as 0.1.18 left it, opened by the new mod with the layout's props (none).
+  const store = storage({
+    "groups.folded": JSON.stringify(['[null,"tools"]']),
+    "machines.folded": JSON.stringify(["cloud"]),
+    "machines.reconnecting": JSON.stringify({ desk: { machine: { name: "desk", target: "desk" }, removed: true } }),
+  });
+  const spaces = [...LOCAL, { id: "cloud/r", folder: "/r", machine: "cloud" }];
+  const machines = [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }];
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS }, store, machines });
+  assert.equal(env.props, null);
+  const tree = settleRender(view).second;
+  assert.deepEqual(texts(findById(tree, 'group-[null,"tools"]')), ["tools", "●", "1"], "the group fold");
+  assert.ok(findById(tree, "machine-cloud"));
+  assert.equal(findById(tree, "space-cloud/r"), null, "the machine fold");
+  assert.ok(findById(tree, "machine-desk"), "the reconnect in progress");
 });
 
 test("groups: the active row's place counts headers; a folded group has none", async () => {
@@ -326,8 +366,7 @@ const STARTUP_FILE = JSON.stringify({ schema: 1, groups: [
 async function mountMore(Mod, spaces, { git = true } = {}) {
   const tasks = [];
   const cx = { timer: { every() {} }, notify() {}, spawn(fn) { tasks.push(fn(cx)); } };
-  const view = new Mod();
-  view.init({}, cx);
+  const view = sidebar(Mod, cx);
   if (git) for (const s of spaces) learnGit(view, s);
   const settle = async () => { while (tasks.length) await tasks.shift(); };
   await settle();
@@ -436,18 +475,18 @@ function draw(view) {
   if (!batchTimes.has(view)) {
     batchTimes.set(view, []);
     view.rewind = function (now) {
-      const shift = Grouped.prototype.rewind.call(this, now);
-      batchTimes.set(this, batchTimes.get(this).map((t) => t - shift));
+      const shift = SpaceList.prototype.rewind.call(this, now);
+      batchTimes.set(view, batchTimes.get(view).map((t) => t - shift)); // `this` is the list behind the view
       this.shifted = (this.shifted ?? 0) + shift;
       return shift;
     };
     view.arranged = function (out) {
-      const rows = Grouped.prototype.arranged.call(this, out);
+      const rows = SpaceList.prototype.arranged.call(this, out);
       this.targetIds = rows.map((r) => r.w.id);
       return rows;
     };
-    view.ordered = function () {
-      const rows = Grouped.prototype.ordered.call(this);
+    view.ordered = function (...args) {
+      const rows = SpaceList.prototype.ordered.call(this, ...args);
       this.drawnIds = rows.map((r) => r.w.id);
       return rows;
     };
@@ -725,11 +764,12 @@ test("a queued git check that starts after a clock set back is not repeated", ()
 test("a clock set back while a render runs: the render stores one reading, so a lost batch still waits 1 s", () => withClock(async () => {
   const { view } = await mount(Grouped, [at(null, "b"), at(null, "a")], { files: { [LOCAL_FILE]: groupsOf("a", "b") } });
   const machines = env.machines;
-  let jump = true;
-  // machines() is read after the render's rows are built and before its batch is stamped.
+  let jump = true, reads = 0;
+  // A render reads machines() first for its rows (before its clock reading), then in hold(),
+  // after the clock reading and before its batch is stamped: set the clock back there.
   Object.defineProperty(env, "machines", {
     configurable: true, enumerable: true,
-    get() { if (jump) { jump = false; clock.now -= 3600000; } return machines; },
+    get() { if (jump && ++reads === 2) { jump = false; clock.now -= 3600000; } return machines; },
   });
   env.runs.length = 0;
   view.render();
@@ -1275,6 +1315,14 @@ test("colors: prototype names are read as the default color and never reach the 
     const dot = children(head).find((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg"));
     assert.deepEqual(calls(dot).find((x) => x[0] === "bg"), ["bg", "t.dim"]);
   }
+});
+
+test("group marks follow Settings › Look › Space marks: theme colors with dots, the strong ones with letters", async () => {
+  const { view } = await mount(Grouped, LOCAL, { files: { [LOCAL_FILE]: GROUPS } });
+  const mark = () => children(list(view.render())[0]).find((c) => typeof c === "object" && calls(c).some((x) => x[0] === "bg"));
+  assert.deepEqual(calls(mark()).filter((x) => ["bg", "mx"].includes(x[0])), [["mx", 3], ["bg", "t.ansi4"]]);
+  env.layoutOptions = { space_marks: "letter" };
+  assert.deepEqual(calls(mark()).filter((x) => ["bg", "mx"].includes(x[0])), [["mx", 4.5], ["bg", "#3f74d9"]]);
 });
 
 test("folds of groups gone from a loaded file are dropped when folds are saved", async () => {

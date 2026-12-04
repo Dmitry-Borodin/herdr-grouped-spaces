@@ -7,6 +7,8 @@
 //   node scripts/png-tool.mjs count IN.png X Y WIDTH HEIGHT '#rrggbb' ...   prints {"#rrggbb": n}
 //   node scripts/png-tool.mjs ink IN.png X Y WIDTH HEIGHT   prints how many pixels differ from the
 //                                                          box's most common color (its background)
+//   node scripts/png-tool.mjs size IN.png X Y WIDTH HEIGHT '#rrggbb' ...   prints {"#rrggbb": [w, h]},
+//                                                          the extent of that color's pixels (null: none)
 import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync, inflateSync, crc32 } from "node:zlib";
 import { pathToFileURL } from "node:url";
@@ -88,6 +90,21 @@ export function count(image, colors) {
   return out;
 }
 
+// The width and height of the box around each color's exact pixels, or null where there are none.
+export function size(image, colors) {
+  const box = new Map(colors.map((c) => [parseInt(c.slice(1), 16), null]));
+  for (let p = 0; p < image.pixels.length; p += 4) {
+    const key = (image.pixels[p] << 16) | (image.pixels[p + 1] << 8) | image.pixels[p + 2];
+    if (!box.has(key)) continue;
+    const x = (p / 4) % image.width, y = Math.floor(p / 4 / image.width), b = box.get(key);
+    box.set(key, b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)] : [x, y, x, y]);
+  }
+  return Object.fromEntries(colors.map((c) => {
+    const b = box.get(parseInt(c.slice(1), 16));
+    return [c, b && [b[2] - b[0] + 1, b[3] - b[1] + 1]];
+  }));
+}
+
 export function ink(image) {
   const seen = new Map();
   for (let p = 0; p < image.pixels.length; p += 4) {
@@ -106,10 +123,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else if (command === "count" && args.length >= 6 && args.slice(5).every((c) => /^#[0-9a-fA-F]{6}$/.test(c))) {
     const colors = args.slice(5).map((c) => c.toLowerCase());
     console.log(JSON.stringify(count(crop(decode(readFileSync(args[0])), ...box(args.slice(1, 5))), colors)));
+  } else if (command === "size" && args.length >= 6 && args.slice(5).every((c) => /^#[0-9a-fA-F]{6}$/.test(c))) {
+    const colors = args.slice(5).map((c) => c.toLowerCase());
+    console.log(JSON.stringify(size(crop(decode(readFileSync(args[0])), ...box(args.slice(1, 5))), colors)));
   } else if (command === "ink" && args.length === 5) {
     console.log(ink(crop(decode(readFileSync(args[0])), ...box(args.slice(1)))));
   } else {
-    console.error("usage: png-tool.mjs crop IN OUT X Y W H | count IN X Y W H #rrggbb... | ink IN X Y W H");
+    console.error("usage: png-tool.mjs crop IN OUT X Y W H | count IN X Y W H #rrggbb... | size IN X Y W H #rrggbb... | ink IN X Y W H");
     process.exit(2);
   }
 }

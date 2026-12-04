@@ -49,15 +49,40 @@ const VIOLATIONS = {
   "a regex pair after )": [`\nif (1) /[/*]/.test(""), fetch("x"), /[*/]/; ${M}\n`, mentions("fetch")],
   "a second ambiguous / that opens a string": [`\n{} /[/*]/.test(""), exec("sh"); {} /["]/.test(1); var x = /[*/]/; ${M}\n`, mentions("exec")],
   "a call in an unterminated comment": [`\n${M}\n/* exec("sh")\n`, mentions("exec")],
-  "an extra groups file read": [`\nreadTextFile("/etc/passwd"); ${M}\n`, /expected 2 readTextFile\( calls .*found 3/],
 };
-for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
-  test(`lint fails on ${name} in main.js`, () => {
-    const r = lintWith("main.js", extra);
+// main.js and spaces.js carry hooks; menus.js is a copy kept byte-identical to the shipped one.
+for (const file of ["main.js", "spaces.js", "menus.js"]) {
+  for (const [name, [extra, message]] of Object.entries(VIOLATIONS)) {
+    test(`lint fails on ${name} in ${file}`, () => {
+      const r = lintWith(file, extra);
+      assert.equal(r.status, 1, r.output);
+      assert.match(r.output, message);
+    });
+  }
+}
+
+// The file reader: only spaces.js imports it, and mentions it only in its import and the two reads.
+const READS = {
+  "a third read": ["spaces.js", `\nreadTextFile("/tmp/x"); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
+  "a third read through an alias": ["spaces.js", `\nconst look = readTextFile; look("/tmp/x"); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
+  "a read spread into an object": ["spaces.js", `\nconst spread = { ...readTextFile("/tmp/x") }; ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
+  "the reader passed on": ["spaces.js", `\n[readTextFile].map((f) => f("/tmp/x")); ${M}\n`, /spaces\.js: mentions readTextFile 4 times; expected 3/],
+  "a read in another file": ["main.js", `\nreadTextFile("/tmp/x"); ${M}\n`, /main\.js: must not mention readTextFile/],
+  "the reader imported by another file": ["main.js", `\nimport { readTextFile } from "herdr"; ${M}\n`, /main\.js: imports from "herdr" beyond the base: readTextFile/],
+};
+for (const [name, [file, extra, message]] of Object.entries(READS)) {
+  test(`lint fails on ${name}`, () => {
+    const r = lintWith(file, extra);
     assert.equal(r.status, 1, r.output);
     assert.match(r.output, message);
   });
 }
+
+test("lint fails on an unmarked change in a copied file", () => {
+  const r = lintWith("sidebar.js", "\nconst unmarked = 1;\n");
+  assert.equal(r.status, 1, r.output);
+  assert.match(r.output, /sidebar\.js: change at .* has no "grouped-spaces:" marker/);
+});
 
 test("lint fails on privileged names in grouping.js, in code and in comments", () => {
   for (const extra of [`\nconst f = "/*"; fetch(f); // */\n`, "\n// never fetch( here\n"]) {

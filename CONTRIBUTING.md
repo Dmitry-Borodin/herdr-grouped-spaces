@@ -7,10 +7,12 @@
 - Tests: scripts under `tests/` (fixtures in `tests/**/fixtures/` are skipped) and `*.test.js` /
   `*.test.mjs` files anywhere, run with the Node.js built-in runner.
 - `.herdr-version`: the Herdr release the mods are tested against.
-- `base/<version>/`: pristine copies of Herdr's shipped `spaces` mod and `main` layout. Never edit
-  them; `scripts/rebase-herdr.sh <version>` adds a new one and merges its changes into the mod.
-- `mods/grouped-spaces/main.js` is the shipped `spaces` mod plus hooks: mark every change with
-  `// grouped-spaces:` and keep the grouping logic in `grouping.js` (no imports).
+- `base/<version>/`: pristine copies of Herdr's shipped `sheet-side` mod (the sidebar) and `main`
+  layout. Never edit them; `scripts/rebase-herdr.sh <version>` adds a new one and merges its
+  changes into the mod.
+- `mods/grouped-spaces/` is a copy of every shipped `sheet-side` `.js` file plus hooks, today in
+  `spaces.js` and `main.js` only: mark every change with `// grouped-spaces:`, leave the other
+  copies byte-identical, and keep the grouping logic in `grouping.js` (no imports).
 - `layouts/main-grouped.json` is generated: run `node scripts/make-layout.mjs`, do not edit it.
 - `docs/groups-file.md` is the public contract of the groups file; change it with the code.
 
