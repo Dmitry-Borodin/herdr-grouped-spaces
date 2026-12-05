@@ -16,6 +16,9 @@
   update button in `update.js`. `files.json` lists the mod's files, sorted; the lint checks it.
 - `layouts/main-grouped.json` is generated: run `node scripts/make-layout.mjs`, do not edit it.
 - `docs/groups-file.md` is the public contract of the groups file; change it with the code.
+- `tests/fixtures/writers/<writer>.json`: a typical file each known writer writes, naming its
+  source; the tests read it on every pull request. A writer updates its fixture here by pull
+  request before it changes its output.
 
 ## Run the checks locally
 

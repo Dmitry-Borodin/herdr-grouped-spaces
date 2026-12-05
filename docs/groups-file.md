@@ -92,8 +92,10 @@ A dim `i` beside the sidebar's `+` explains what is not shown.
 
 ## Versioning
 
-Readers ignore what they do not know, so a new optional field needs no new `schema`. A change an
-old reader would misread is a new `schema`, which this version does not read.
+The contract is this page, the [JSON Schema](groups.schema.json) and the file's location; the
+mod's code, such as `grouping.js`, is not part of it. Readers ignore what they do not know, so a
+new optional field needs no new `schema`. A change an old reader would misread is a new `schema`,
+which this version does not read. A reader that learns schema N+1 keeps reading schema N.
 
 ## Writing the file
 

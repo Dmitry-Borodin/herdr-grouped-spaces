@@ -281,6 +281,36 @@ test("the JSON Schema in docs states the same rules", () => {
   }
 });
 
+test("writers: Subyard's file meets the JSON Schema and reads with no problems", () => {
+  const schema = JSON.parse(readFileSync(new URL("../docs/groups.schema.json", import.meta.url), "utf8"));
+  const text = fixture("writers/subyard.json");
+  const doc = JSON.parse(text);
+  for (const key of schema.required) assert.ok(key in doc, key);
+  assert.equal(doc.schema, schema.properties.schema.const);
+  const { group } = schema.$defs;
+  const id = new RegExp(group.properties.id.pattern);
+  const path = new RegExp(schema.$defs.path.pattern);
+  for (const g of doc.groups) {
+    for (const key of group.required) assert.ok(key in g, key);
+    assert.ok(id.test(g.id), g.id);
+    assert.equal(typeof g.title, "string");
+    assert.ok(path.test(g.main ?? "/"), g.main);
+    assert.ok(g.folders.length > 0 && g.folders.every((f) => path.test(f)), g.id);
+  }
+  assert.deepEqual(parseGroups(text), {
+    status: "ok",
+    groups: [
+      { id: "alpha", title: "Mine", color: null, main: "/home/dev/alpha", folders: ["/home/dev/alpha"], spaces: [] },
+      {
+        id: "alpha-8ed3f6ad685b959e", title: "Alpha", color: null,
+        main: "/srv/workspaces/alpha/src", folders: ["/srv/workspaces/alpha"], spaces: [],
+      },
+      { id: "beta", title: "Beta", color: null, main: "/srv/workspaces/beta/src", folders: ["/srv/workspaces/beta"], spaces: [] },
+    ],
+    problems: [],
+  });
+});
+
 test("colors: #rrggbb and Herdr's theme names; anything else is the default dot", () => {
   for (const color of ["#a1B2c3", "ansi0", "ansi15", "accent", "solid_foreground"]) {
     assert.equal(ok([{ id: "a", color, folders: ["/a"] }]).groups[0].color, color);
