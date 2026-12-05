@@ -163,6 +163,7 @@ verify() {
 
 # do_cmd <command> <json args>: run a window command, print its answer.
 do_cmd() { with_timeout 20 "$app" 'do' "$1" "$2"; }
+space_order() { with_timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
 
 # Real checkouts for Grouped Spaces: what the shipped sidebar nests and what the groups file names.
 work="$sandbox/work"
@@ -189,7 +190,15 @@ if [ -d "$grouped_mod" ]; then
   new_space private "$work/acme/src/private" >/dev/null
   acme="$(new_space acme "$work/acme/src")"
   do_cmd space.select "$(jq -cn --arg id "$acme" '{id: $id}')" >/dev/null
-  sleep 2
+  # Let the shipped main sidebar finish its git checks and space.moves before switching layouts.
+  # Each checkout above has one worktree, so nesting puts these pairs next to each other.
+  deadline=$((SECONDS + 60))
+  while :; do
+    nested="$(space_order)"
+    [[ " $nested " == *" acme feature-x "* && " $nested " == *" website redesign "* ]] && break
+    [ "$SECONDS" -lt "$deadline" ] || die "main sidebar did not nest worktrees within 60 s: '$nested' (expected acme feature-x and website redesign adjacent)"
+    sleep 0.5
+  done
 fi
 
 verify main
@@ -202,8 +211,6 @@ for file in "${layouts[@]}"; do
   }
   verify "$name"
 done
-
-space_order() { with_timeout 20 "$app" ls | jq -r '[.spaces[].name] | join(" ")'; }
 
 # Group dot colors that nothing else in the window uses, so finding them proves headers are drawn.
 acme_color='#3b6fd8' website_color='#2f9e6e'
