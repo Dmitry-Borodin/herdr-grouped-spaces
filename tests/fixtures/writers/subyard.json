@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "groups": [
+    {"id":"alpha","title":"Mine","folders":["/home/dev/alpha"]},
+    {
+      "id": "alpha-8ed3f6ad685b959e",
+      "title": "Alpha",
+      "main": "/srv/workspaces/alpha/src",
+      "folders": [
+        "/srv/workspaces/alpha"
+      ],
+      "x-subyard": {
+        "project": "alpha"
+      }
+    },
+    {
+      "id": "beta",
+      "title": "Beta",
+      "main": "/srv/workspaces/beta/src",
+      "folders": [
+        "/srv/workspaces/beta"
+      ],
+      "x-subyard": {
+        "project": "beta"
+      }
+    }
+  ],
+  "x-source": "Subyard/Subyard ce605e5d12b720c21c8b18389ce59a065e0524de, config/profiles/herdr/cmd/herdr-profile/groups.go: the file TestGroupIDsAvoidOtherGroups in groups_test.go publishes for projects alpha and beta over a foreign alpha group"
+}
