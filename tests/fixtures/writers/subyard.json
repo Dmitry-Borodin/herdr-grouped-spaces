@@ -25,5 +25,5 @@
       }
     }
   ],
-  "x-source": "Subyard/Subyard ce605e5d12b720c21c8b18389ce59a065e0524de, config/profiles/herdr/cmd/herdr-profile/groups.go: the file TestGroupIDsAvoidOtherGroups in groups_test.go publishes for projects alpha and beta over a foreign alpha group"
+  "x-source": "Subyard/Subyard e8eb9ee05a992e20be4e2fa476486f307ff30d64, config/profiles/herdr/cmd/herdr-profile/testdata/grouped-spaces/subyard.golden.json"
 }
