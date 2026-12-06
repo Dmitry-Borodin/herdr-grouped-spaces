@@ -78,10 +78,11 @@ Windows and on pull requests touching grouping or installation (`.github/workflo
 an optional check, also runnable by hand). Scheduled failures open or comment on an issue; a
 successful scheduled run closes it.
 
-After a green daily run, new app or core versions produce a draft `Move to Herdr <app version>` PR
-on the reserved `bot/herdr-update` branch. App changes use `scripts/rebase-herdr.sh`; both pins use
-`scripts/herdr-install.sh pin`, including core-only changes. Configure repository secrets
-`HERDR_BOT_CLIENT_ID` and `HERDR_BOT_PRIVATE_KEY` for a GitHub App installed on this repository with
+After a green daily or manual run, new app or core versions produce a draft
+`Move to Herdr <app version>` PR on the reserved `bot/herdr-update` branch. App changes use
+`scripts/rebase-herdr.sh`; both pins use `scripts/herdr-install.sh pin`, including core-only
+changes. The secrets `HERDR_BOT_CLIENT_ID` and `HERDR_BOT_PRIVATE_KEY`, kept in the master-only
+`bot` environment, belong to a GitHub App installed on this repository with
 Contents and Pull requests write permissions. Its token lets PR CI start. Without these secrets,
 CI reports the available release in an issue; rebase conflicts and update failures also open or
 update an issue. Successful automation closes that issue. An existing branch with matching pins
@@ -90,7 +91,6 @@ replaces the branch and resets the PR title and version line. Closing an unmerge
 that app/core pair.
 Preparation and publication share a job: we accept that downloaded upstream JavaScript runs
 before the write token is created and could tamper with later steps.
-App setup is [deferred by the maintainer](docs/tasks/herdr-update-bot.md).
 
 `.github/workflows/herdr-upstream.yml` is manual only. It builds the public app and core sources
 with the latest stable Rust and the Zig version from upstream's CI on Ubuntu 24.04, then runs the
