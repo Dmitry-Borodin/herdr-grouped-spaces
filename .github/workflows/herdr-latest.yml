@@ -1,6 +1,6 @@
 name: Herdr latest
 
-# Daily compatibility check; only scheduled runs manage issues and the update PR.
+# Daily compatibility check; only scheduled runs report upstream breakage, manual runs also propose the update PR.
 on:
   schedule:
     - cron: '17 6 * * *'
@@ -47,7 +47,7 @@ jobs:
   update:
     name: Propose the tested Herdr release
     needs: herdr
-    if: github.event_name == 'schedule' && needs.herdr.result == 'success'
+    if: needs.herdr.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The App's secrets live in this environment, which only master may use.
