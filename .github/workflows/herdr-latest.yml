@@ -1,6 +1,6 @@
 name: Herdr latest
 
-# Daily compatibility check; only scheduled runs manage issues and the update PR.
+# Daily compatibility check; only scheduled runs report upstream breakage, manual runs also propose the update PR.
 on:
   schedule:
     - cron: '17 6 * * *'
@@ -47,7 +47,7 @@ jobs:
   update:
     name: Propose the tested Herdr release
     needs: herdr
-    if: github.event_name == 'schedule' && needs.herdr.result == 'success'
+    if: needs.herdr.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The App's secrets live in this environment, which only master may use.
@@ -103,15 +103,22 @@ jobs:
           mv .build/new.pin .herdr-version
           scripts/run-tests.sh
           node scripts/lint.mjs
+      # Minted on every run, so a broken key, installation or permission fails before a release needs it.
       - name: Create a repository-scoped App token
         id: bot
-        if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
+        if: steps.release.outputs.bot == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.HERDR_BOT_CLIENT_ID }}
           private-key: ${{ secrets.HERDR_BOT_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+      - name: Check the App token reaches the repository
+        if: steps.release.outputs.bot == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api "repos/$GH_REPO" --jq .full_name
       - name: Publish the release PR when needed
         id: publish
         if: steps.release.outputs.changed == 'true' && steps.release.outputs.bot == 'true'
@@ -135,7 +142,7 @@ jobs:
           title='Herdr release update needs attention'
           if [ "$STATUS" != success ]; then
             scripts/ci-issue.sh "$title" failure \
-              "The automatic Herdr update failed (possibly a rebase conflict). Inspect the run before retrying: $RUN_URL"
+              "The automatic Herdr update failed (App token, rebase conflict or tests). Inspect the run before retrying: $RUN_URL"
           elif [ "$CHANGED" = true ] && [ "$BOT" != true ]; then
             scripts/ci-issue.sh "$title" available \
               "New Herdr available: app $APP_VERSION, core $CORE_VERSION. The latest checks passed. Configure HERDR_BOT_CLIENT_ID and HERDR_BOT_PRIVATE_KEY for an installed GitHub App with Contents and Pull requests write permissions to enable draft PRs: $RUN_URL"
