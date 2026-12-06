@@ -50,6 +50,8 @@ jobs:
     if: github.event_name == 'schedule' && needs.herdr.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # The App's secrets live in this environment, which only master may use.
+    environment: bot
     permissions:
       contents: read
       issues: write
