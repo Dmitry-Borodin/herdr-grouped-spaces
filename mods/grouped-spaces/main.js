@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Derived from Herdr 0.1.20 defaults/mods/sheet-side/main.js
-// (github.com/herdrdev/herdr-app, commit 4db83ff8, Apache-2.0).
+// Derived from Herdr 0.1.21 defaults/mods/sheet-side/main.js
+// (github.com/herdrdev/herdr-app, commit 4e6c8b3b, Apache-2.0).
 // Modified by the herdr-grouped-spaces authors: project groups from a
 // per-machine file. Changes are marked "grouped-spaces:".
 
@@ -79,8 +79,9 @@ export default class SheetSide extends View {
     const label = machine ?? "This computer";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
+    const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
-      .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
+      .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
       .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
       .child(settings.w(22));

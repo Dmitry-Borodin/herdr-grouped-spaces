@@ -1,0 +1,36 @@
+{
+  "repository": "https://github.com/herdrdev/herdr-app",
+  "tag": "v0.1.21",
+  "commit": "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1",
+  "license": "Apache-2.0",
+  "files": {
+    "layouts/main.json": {
+      "upstream": "defaults/layouts/main.json",
+      "sha256": "08cdd5c44005cc9ab5c12ced4b085ecd10c9e3bf55b3db2873c03cd3c8e25036"
+    },
+    "sheet-side/agents.js": {
+      "upstream": "defaults/mods/sheet-side/agents.js",
+      "sha256": "dca612faf3334d2518b80dda99f6ba11706861f3f5ec5e41abed43e5374e30f4"
+    },
+    "sheet-side/main.js": {
+      "upstream": "defaults/mods/sheet-side/main.js",
+      "sha256": "b62303e11218dd65e1262dfaacf358365921b39e38982be228e1322b3dea41ec"
+    },
+    "sheet-side/menus.js": {
+      "upstream": "defaults/mods/sheet-side/menus.js",
+      "sha256": "9af45b03ea5c8481a7cb912a7f433217c48ca9b4069c413d98a3fd1d3c958837"
+    },
+    "sheet-side/mod.json": {
+      "upstream": "defaults/mods/sheet-side/mod.json",
+      "sha256": "e8e0a91d23a0addf19f9f4dab48f597f252a1d44e5063e4d6ae884a88cbf735d"
+    },
+    "sheet-side/sidebar.js": {
+      "upstream": "defaults/mods/sheet-side/sidebar.js",
+      "sha256": "a5d7ad9dd3fc0dcbcd0b4179c35e24bdb6853379d74ee7f4f69ca58f60a96833"
+    },
+    "sheet-side/spaces.js": {
+      "upstream": "defaults/mods/sheet-side/spaces.js",
+      "sha256": "091f9f0a0aa4248fa9b60e745a772422fa1d1ff67f7b764a486996cf5d92ed9a"
+    }
+  }
+}
