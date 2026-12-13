@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Derived from Herdr 0.1.20 defaults/mods/sheet-side/spaces.js
-// (github.com/herdrdev/herdr-app, commit 4db83ff8, Apache-2.0).
+// Derived from Herdr 0.1.21 defaults/mods/sheet-side/spaces.js
+// (github.com/herdrdev/herdr-app, commit 4e6c8b3b, Apache-2.0).
 // Modified by the herdr-grouped-spaces authors: project groups from a
 // per-machine file. Changes are marked "grouped-spaces:".
 

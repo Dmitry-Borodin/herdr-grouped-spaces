@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/herdrdev/herdr-app",
-  "tag": "v0.1.20",
-  "commit": "4db83ff8e282aa4fb2fbfb35b7b3b9b302dd525e",
+  "tag": "v0.1.21",
+  "commit": "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1",
   "license": "Apache-2.0",
   "files": {
     "layouts/main.json": {
@@ -14,7 +14,7 @@
     },
     "sheet-side/main.js": {
       "upstream": "defaults/mods/sheet-side/main.js",
-      "sha256": "26d8a6b07904366c9c413fa11a9f8baf4a3c1effc31307c4923a837ed944ad06"
+      "sha256": "b62303e11218dd65e1262dfaacf358365921b39e38982be228e1322b3dea41ec"
     },
     "sheet-side/menus.js": {
       "upstream": "defaults/mods/sheet-side/menus.js",

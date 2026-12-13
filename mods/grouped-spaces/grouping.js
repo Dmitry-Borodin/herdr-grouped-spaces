@@ -5,7 +5,7 @@
 export const SCHEMA = 1;
 // The Herdr app release this mod is built for: the app pin in .herdr-version (scripts/lint.mjs
 // checks it, scripts/rebase-herdr.sh updates it).
-export const BUILT_FOR = "0.1.20";
+export const BUILT_FOR = "0.1.21";
 // Relative to the home folder of the machine that owns the spaces.
 export const FILE = ".config/herdr-grouped-spaces/groups.json";
 // The group id pattern docs/groups.schema.json states; a test keeps them equal.

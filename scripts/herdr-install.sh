@@ -122,7 +122,8 @@ install() {
     archive="$(download core "$core_version" "$(sed -n 's/^core_sha256=//p' <<<"$release")" "$dir/downloads")"
     case "$TARGET" in
       # herdr-core.exe with the ConPTY it runs terminals through; no hc link on Windows.
-      windows-*) unzip -q "$archive" herdr-core.exe 'conpty/*' -d "$bin.partial" ;;
+      # Windows' own tar.exe (bsdtar) reads zip; runner images may lack unzip.
+      windows-*) "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$bin.partial")" herdr-core.exe conpty ;;
       *) tar -xzf "$archive" -C "$bin.partial" herdr-core && ln -s herdr-core "$bin.partial/hc" ;;
     esac
     rm -rf -- "$bin"
