@@ -1,11 +1,21 @@
 name: Cross-OS
 
-# Weekly, on demand, and for PRs touching installation or grouping. This optional check is
-# not required by branch protection. Only scheduled runs manage the recurring breakage issue.
+# Daily against the latest Herdr release, on demand, and for PRs touching installation or grouping.
+# A daily run skips a release and commit that already passed this week, so a new release, a new
+# commit and a failed or lost run are checked the next day. This optional check is not required by
+# branch protection. Only scheduled runs manage the recurring breakage issue.
 on:
   schedule:
-    - cron: '43 6 * * 1'
+    - cron: '43 6 * * *'
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Herdr release to check
+        type: choice
+        default: pinned
+        options:
+          - pinned
+          - latest
   pull_request:
     paths:
       - .herdr-version
@@ -25,8 +35,41 @@ concurrency:
   group: cross-os-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
+env:
+  CHANNEL: ${{ github.event_name == 'schedule' && 'latest' || inputs.channel || 'pinned' }}
+
 jobs:
+  plan:
+    name: Look for something new to check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.release.outputs.key }}
+      covered: ${{ steps.covered.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Name the release, commit and week
+        id: release
+        if: github.event_name == 'schedule'
+        run: |
+          release="$(scripts/herdr-install.sh resolve "$CHANNEL")"
+          app="$(sed -n 's/^app_version=//p' <<<"$release")"
+          core="$(sed -n 's/^core_version=//p' <<<"$release")"
+          printf 'key=cross-os-passed-app-%s-core-%s-%s-%s\n' "$app" "$core" "$GITHUB_SHA" "$(date -u +%G-W%V)" >>"$GITHUB_OUTPUT"
+      - name: Look for a passed run
+        id: covered
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/cross-os-passed
+          key: ${{ steps.release.outputs.key }}
+          lookup-only: true
+
   check:
+    needs: plan
+    if: needs.plan.outputs.covered != 'true'
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -51,9 +94,9 @@ jobs:
         run: scripts/run-tests.sh
       - name: Mod lint (pristine base, generated layout, least privilege, change markers)
         run: node scripts/lint.mjs
-      - name: Install Herdr (pinned)
+      - name: Install Herdr
         run: |
-          bin="$(scripts/herdr-install.sh install pinned .build/herdr)"
+          bin="$(scripts/herdr-install.sh install "$CHANNEL" .build/herdr)"
           bin="$(cd "$bin" && pwd)"
           printf 'HERDR_BIN=%s\n' "$bin" >>"$GITHUB_ENV"
           "$bin/herdr-app" --version
@@ -73,8 +116,8 @@ jobs:
 
   alert:
     name: Report cross-OS breakage
-    needs: check
-    if: always() && github.event_name == 'schedule'
+    needs: [plan, check]
+    if: always() && github.event_name == 'schedule' && needs.plan.outputs.covered != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -88,8 +131,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.check.result }}
+          RESULT: ${{ needs.plan.result == 'success' && needs.check.result || needs.plan.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           scripts/ci-issue.sh 'Mods fail on macOS or Windows' "$RESULT" \
-            "The scheduled cross-OS run against the pinned Herdr release finished with $RESULT: $RUN_URL"
+            "The scheduled cross-OS run against the latest Herdr release finished with $RESULT: $RUN_URL"
+      - name: Remember the passed release and commit
+        if: needs.check.result == 'success'
+        run: mkdir -p .build && touch .build/cross-os-passed
+      - name: Save it for the next daily runs
+        if: needs.check.result == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/cross-os-passed
+          key: ${{ needs.plan.outputs.key }}
