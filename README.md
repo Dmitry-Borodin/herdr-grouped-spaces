@@ -180,8 +180,8 @@ the header's `+` says why ([errors](docs/groups-file.md#errors)).
 - `scripts/rebase-herdr.sh <version>` merges a new Herdr release into the mod and bumps the pins.
   [RECIPE.md](RECIPE.md) describes the result for a rebuild from scratch.
 - CI runs `herdr-app check` and a real window, locally and with a remote machine, in the pinned
-  release on every pull request and in the latest release weekly; a weekly run also checks the
-  pinned release on macOS and Windows, and a pull request that changes the pins or the updater
+  release on every pull request and in the latest release daily. A daily run also checks each new
+  release on macOS and Windows, and a pull request that changes the pins or the updater
   checks the update from the old release, mod and layout, and the update button. A push to
   master that changes the app pin tags the release `herdr-<app version>` for the button. See
   [CONTRIBUTING.md](CONTRIBUTING.md).
