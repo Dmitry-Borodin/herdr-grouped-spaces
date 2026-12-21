@@ -73,9 +73,10 @@ The Herdr scripts use a throwaway home, so they never touch your own Herdr setup
 ## Herdr versions
 
 Mods are tested against the release pinned in `.herdr-version`; CI runs that version on every pull
-request. The latest release runs daily on Linux; the pinned release also runs weekly on macOS and
-Windows and on pull requests touching grouping or installation (`.github/workflows/cross-os.yml`,
-an optional check, also runnable by hand). Scheduled failures open or comment on an issue; a
+request, and on macOS and Windows for pull requests touching grouping or installation
+(`.github/workflows/cross-os.yml`, an optional check, also runnable by hand). The latest release
+runs daily on Linux, macOS and Windows; macOS and Windows skip a release and commit that already
+passed this week. Scheduled failures open or comment on an issue; a
 successful scheduled run closes it.
 
 After a green daily or manual run, new app or core versions produce a draft
