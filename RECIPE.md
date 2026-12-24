@@ -46,6 +46,12 @@ only while the running app differs from the release it is built for, and install
 - **Rows**: Herdr's own space rows (color dot or letter mark, name, repo and branch only where
   unusual, ahead/behind, worktrees under their checkout with a branch icon). Rows inside a group
   are indented 12px; spaces in no group follow the groups unindented.
+- **Names in a group**: a row's name goes without a leading `<group title>/` or `<main row's name>/`
+  (any case, the longest): `acme/private` reads `private`. It stays in full when nothing would be
+  left, when it is the branch's name, or when two rows of the group would read the same. The main
+  checkout's row keeps its name and shows no repo name while its terminal is in that checkout's
+  repo; branch and ahead/behind stay. Only the drawing changes: letter marks follow the shown name,
+  and the rail's tooltip, the space's menu and the agents list keep the full one.
 - **Narrow rail** (sidebar under 160px): a group header is a 12px-high cell holding a 3px bar in
   the group's color, 12px wide when open and 20px when folded; its tooltip is the title (and the
   number folded).
@@ -98,7 +104,8 @@ only while the running app differs from the release it is built for, and install
     `space.move` batch, and checked again at a drop), `hold()` in front of that batch (not now: a
     machine away, git pending, or 6 batches in the last minute), `rewind()` first in `checkNew`,
     `ordered()` and `check()` (one clock reading for each stored time, shifted when the clock is
-    set back), `withHeads()` at both places `grouped()` draws rows, `groupHead()` and
+    set back), `withHeads()` at both places `grouped()` draws rows (with the names from
+    `labelsOf()`, on copies of the rows), the full name in `compact()`'s tooltip, `groupHead()` and
     `groupsNote()`, and the sibling, same-group and ready checks (`canDrop()`) in the row's drag
     and again at its release. Folds are saved with the list's own `save()`.
   - `main.js` (class `SheetSide`): the note from `groupsNote()` (given `updates().app.version`) in
@@ -127,8 +134,8 @@ only while the running app differs from the release it is built for, and install
   folder), so a release can add or drop files.
 - Releases: a push to master that changes the app pin tags the commit `herdr-<app version>`
   (`.github/workflows/release-tag.yml`, also by hand for the current pin); a tag is never moved.
-- `mods/grouped-spaces/grouping.js`: no imports; `BUILT_FOR`, `parseGroups`, `arrange`, `matchGroup` and
-  `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
+- `mods/grouped-spaces/grouping.js`: no imports; `BUILT_FOR`, `parseGroups`, `arrange`, `labels`,
+  `matchGroup` and `signature`. The file format is [docs/groups-file.md](docs/groups-file.md).
 - `mod.json`: `{"place": "none", "title": "Grouped Spaces", "palette": [{"title": "Update Grouped
   Spaces", "command": "grouped-spaces.update"}]}`, like the shipped `sheet-side` plus a title and
   the palette entry for the mod's command `update` (also `herdr-app do grouped-spaces.update`),

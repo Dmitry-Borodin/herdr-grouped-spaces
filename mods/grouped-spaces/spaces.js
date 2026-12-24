@@ -14,7 +14,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";
 // grouped-spaces: the groups file is read, never written; grouping.js has no imports.
 import { readTextFile, home } from "herdr";
-import { BUILT_FOR, FILE, arrange, parseGroups, signature, machineKey } from "./grouping.js";
+import { BUILT_FOR, FILE, arrange, labels, parseGroups, signature, machineKey } from "./grouping.js";
 import { Updater } from "./update.js";
 // Automatic order batches (space.move) a screen sends in any WINDOW ms: two screens that disagree
 // or writes that keep failing cost at most this much.
@@ -492,13 +492,31 @@ export class SpaceList {
       const members = rows.slice(i, j);
       const folded = this.groupsFolded.has(g.key);
       items.push(this.groupHead(g, members, folded, t, collapsed));
-      if (!folded) for (const r of members) {
-        if (r.w.active) active = items.length;
-        items.push(collapsed ? draw(r) : draw(r).ml(12));
+      if (!folded) {
+        const names = this.labelsOf(g, members);
+        for (const r of members) {
+          if (r.w.active) active = items.length;
+          const el = draw(this.labelled(r, names[r.w.id]));
+          items.push(collapsed ? el : el.ml(12));
+        }
       }
       i = j;
     }
     return { items, active };
+  }
+
+  // What the group's rows are called under its header (see labels()).
+  labelsOf(g, members) {
+    return labels(g.title, members.map((r) => ({
+      id: r.w.id, name: r.w.name ?? "", folder: r.w.folder, branch: r.g?.branch,
+      repo: r.g?.repo ? JSON.parse(r.g.repo)[1] : null, main: this.groupOf[r.w.id].rank === 0 && !r.tree,
+    })));
+  }
+
+  // A copy of a row to draw under that name; `full` is the space's own. gitTail() leaves out a repo
+  // called like the row, which hides a main checkout's own repo.
+  labelled(r, { name, own }) {
+    return { ...r, w: { ...r.w, name, full: r.w.name }, g: own ? { ...r.g, name } : r.g };
   }
 
   groupHead(g, members, folded, t, collapsed) {
@@ -907,7 +925,7 @@ export class SpaceList {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu(w))
-      .tooltip(w.name)
+      .tooltip(w.full ?? w.name) // grouped-spaces: in full, also where the open list shortens it
       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.
       .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
         : emoji ? div().text_size(14).child(emoji)

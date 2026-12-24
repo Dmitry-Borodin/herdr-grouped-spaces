@@ -76,7 +76,8 @@ For each space, the first rule that matches wins:
 
 A worktree nested under an open checkout always stays with that checkout. Inside a group the main
 checkout comes first, then other repositories and folders, then worktrees whose checkout is not
-open. Groups without spaces are hidden; spaces in no group follow the groups.
+open. Groups without spaces are hidden; spaces in no group follow the groups. A space named
+`<title>/x`, or `<name of the main checkout's space>/x`, shows as `x` under its header.
 
 ## Errors
 

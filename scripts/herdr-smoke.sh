@@ -187,7 +187,7 @@ if [ -d "$grouped_mod" ]; then
   new_space feature-x "$HOME/.herdr/worktrees/src/feature-x" >/dev/null
   new_space redesign "$work/website-redesign" >/dev/null
   new_space website "$work/website" >/dev/null
-  new_space private "$work/acme/src/private" >/dev/null
+  new_space acme/private "$work/acme/src/private" >/dev/null
   acme="$(new_space acme "$work/acme/src")"
   do_cmd space.select "$(jq -cn --arg id "$acme" '{id: $id}')" >/dev/null
   # Let the shipped main sidebar finish its git checks and space.moves before switching layouts.
@@ -222,7 +222,7 @@ if [ -d "$grouped_mod" ]; then
   flat="$(space_order)"
   printf 'Order without a groups file: %s\n' "$flat"
   # What Herdr's own sidebar does with these spaces: worktrees under their checkout, else as made.
-  shipped='notes website redesign private acme feature-x'
+  shipped='notes website redesign acme/private acme feature-x'
   if [ "$flat" != "$shipped" ]; then
     annotate error "$grouped_mod/spaces.js" "without a groups file the order is '$flat', not the shipped sidebar's '$shipped'"
     failures=$((failures + 1))
@@ -241,7 +241,7 @@ if [ -d "$grouped_mod" ]; then
       {id: "acme", title: "Acme", color: $acme, main: $acme_main, folders: [$acme_dir], "x-herdr-smoke": {}},
       {id: "website", title: "Website", color: $website_color, folders: [$website, $redesign], "x-herdr-smoke": {}}
     ]}' >"$HOME/.config/herdr-grouped-spaces/groups.json"
-  expected='acme feature-x private website redesign notes'
+  expected='acme feature-x acme/private website redesign notes'
   cp -- "$HOME/.config/herdr-grouped-spaces/groups.json" "$out/groups.json"
   # A layout switch starts its mods fresh, so the file is read at once.
   do_cmd layout.switch '{"name":"main"}' >/dev/null
