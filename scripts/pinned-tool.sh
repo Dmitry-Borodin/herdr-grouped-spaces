@@ -24,12 +24,12 @@ case "$name" in
     url="https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_$arch.tar.gz"
     ;;
   zizmor)
-    version=1.31.1
+    version=1.33.1
     # Official release API assets[].digest values (no checksum manifest):
-    # https://api.github.com/repos/zizmorcore/zizmor/releases/tags/v1.31.1
+    # https://api.github.com/repos/zizmorcore/zizmor/releases/tags/v1.33.1
     case "$arch" in
-      amd64) checksum=d185f726bdaf92df78273217dfdd24ebcd6b0ef48cf3ce776ff5762b6e138c99 triple=x86_64-unknown-linux-gnu ;;
-      arm64) checksum=37eebbd5762a44f262d94875431b14a6d2402991e90a685113ea97b8b41be833 triple=aarch64-unknown-linux-gnu ;;
+      amd64) checksum=3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 triple=x86_64-unknown-linux-gnu ;;
+      arm64) checksum=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35 triple=aarch64-unknown-linux-gnu ;;
     esac
     url="https://github.com/zizmorcore/zizmor/releases/download/v$version/zizmor-$triple.tar.gz"
     ;;
