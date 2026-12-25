@@ -13,7 +13,8 @@ Status: first version (schema 1 of the groups file), tested against the Herdr re
 `grouped-spaces` replaces the spaces list of Herdr's shipped sidebar (the `sheet-side` mod). On a
 machine that has a groups file, the sidebar shows one foldable group per project. A group holds
 the project's main checkout, its nested repos (for example a space named `acme/private`) and its
-worktrees. Worktrees stay nested under their repo, as in the shipped sidebar.
+worktrees. Worktrees stay nested under their repo, as in the shipped sidebar. The header already
+names the project, so its rows do not repeat it: `acme/private` reads `private`.
 
 ```
 Shipped spaces sidebar            Grouped Spaces
@@ -22,7 +23,7 @@ this-machine                      this-machine
   acme                              v Acme
     feature-x       (worktree)          acme
   acme/private                            feature-x   (worktree)
-  website                               acme/private
+  website                               private
   notes                             > Website           (folded)
                                       notes             (not in any group)
 ```

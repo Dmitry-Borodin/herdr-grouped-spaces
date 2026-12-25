@@ -177,6 +177,33 @@ test("groups: headers in file order, members indented, empty groups hidden, orde
   assert.deepEqual(env.runs.filter((r) => r[0] === "space.move"), []);
 });
 
+test("groups: rows do not repeat the group's name; the space itself keeps its name", async () => {
+  const spaces = [
+    { id: "main", name: "acme", folder: "/srv/acme/src", repo: "/srv/acme/src/.git" },
+    { id: "tree", name: "acme/topic", folder: "/wt/topic", repo: "/srv/acme/src/.git", linked: true },
+    { id: "nested", name: "acme/private", folder: "/srv/acme/src/private", repo: "/srv/acme/src/private/.git", active: true },
+    { id: "notes", name: "acme/notes", folder: "/home/dev/notes" },
+  ];
+  const { view } = await mount(Grouped, spaces, { files: { [LOCAL_FILE]: GROUPS } });
+  const git = view.git[JSON.stringify([null, "/srv/acme/src"])];
+  const row = (tree, id) => texts(findById(tree, `space-${id}`));
+  let { second } = settleRender(view);
+  assert.deepEqual(row(second, "main"), ["acme"]); // no "src"
+  assert.deepEqual(row(second, "tree"), ["topic"]);
+  assert.deepEqual(row(second, "nested"), ["private"]);
+  assert.deepEqual(row(second, "notes"), ["acme/notes"]); // in no group
+  assert.equal(view.activeAt, 3);
+  Object.assign(git, { branch: "fix", ahead: 1 });
+  assert.deepEqual(row(view.render(), "main"), ["acme", "fix", "↑1"]);
+  Object.assign(git, { name: "other", repo: JSON.stringify([null, "/srv/other/.git"]) }); // after a cd
+  assert.deepEqual(row(view.render(), "main"), ["acme", "other · fix", "↑1"]);
+  assert.equal(git.name, "other");
+  assert.deepEqual(env.spaces.map((s) => s.name).sort(), ["acme", "acme/notes", "acme/private", "acme/topic"]);
+  const rail = list(view.render()).length && view.grouped(new Proxy({}, { get: (_t, k) => `t.${String(k)}` }), true, env.spaces, [], {});
+  const cell = rail.map((el) => findById(el, "space-nested")).find(Boolean);
+  assert.equal(tooltip(cell), "acme/private");
+});
+
 test("groups: a skipped group leaves the others grouped, and the note lists it", async () => {
   const file = JSON.parse(GROUPS);
   file.later = {};

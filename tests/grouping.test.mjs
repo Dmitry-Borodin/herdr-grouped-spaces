@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ABSOLUTE, FILE, ID, SCHEMA, arrange, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
+import { ABSOLUTE, FILE, ID, SCHEMA, arrange, labels, matchGroup, parseGroups, signature } from "../mods/grouped-spaces/grouping.js";
 
 const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 const ok = (groups) => {
@@ -279,6 +279,30 @@ test("the JSON Schema in docs states the same rules", () => {
   for (const p of ["/a", "C:\\a", "c:/a", "\\\\srv\\share", "~/a", "a/b", "C:a", "//x", ""]) {
     assert.equal(path.test(p), ABSOLUTE.test(p), p);
   }
+});
+
+test("labels: a name drops the group's or the main row's name in front of it", () => {
+  const names = (title, ...rows) => Object.values(labels(title, rows.map((r, i) => ({ id: `s${i}`, ...r })))).map((l) => l.name);
+  const main = { name: "acme", main: true };
+  for (const [title, rows, expected] of [
+    ["Acme", [main, { name: "acme/private" }, { name: "ACME/docs/api" }], ["acme", "private", "docs/api"]],
+    ["Project", [main, { name: "acme/private" }, { name: "project/docs" }], ["acme", "private", "docs"]], // either name
+    ["a", [{ name: "a/b", main: true }, { name: "a/b/c" }, { name: "a/d" }], ["a/b", "c", "d"]], // the longest; never the main row
+    ["Acme", [main, { name: "acme-old/x" }, { name: "x/acme/y" }], ["acme", "acme-old/x", "x/acme/y"]], // only a whole first part
+    ["Acme", [main, { name: "acme/" }, { name: "acme/fix", branch: "acme/fix" }], ["acme", "acme/", "acme/fix"]],
+    ["Acme", [main, { name: "acme/docs" }, { name: "docs" }, { name: "acme/api" }], ["acme", "acme/docs", "docs", "api"]],
+    ["Acme", [{ name: "acme/acme/x" }, { name: "acme/x" }, { name: "x" }], ["acme/acme/x", "acme/x", "x"]], // put back in turn
+    ["Acme", [main, { name: "acme/acme" }], ["acme", "acme/acme"]],
+  ]) assert.deepEqual(names(title, ...rows), expected, title + JSON.stringify(rows));
+});
+
+test("labels: a main row's own repo is the one of its checkout", () => {
+  const own = (row) => labels("Acme", [{ id: "s", name: "acme", main: true, ...row }]).s.own;
+  assert.equal(own({ folder: "/srv/acme/src/", repo: "/srv/acme/src/.git" }), true);
+  assert.equal(own({ folder: "C:\\acme\\src", repo: "c:/acme/src/.git" }), true);
+  assert.equal(own({ folder: "/srv/acme/src", repo: "/srv/other/.git" }), false); // after a cd
+  assert.equal(own({ folder: "/srv/acme/src", repo: null }), false);
+  assert.equal(own({ folder: "/srv/acme/src", repo: "/srv/acme/src/.git", main: false }), false);
 });
 
 test("writers: Subyard's file meets the JSON Schema and reads with no problems", () => {

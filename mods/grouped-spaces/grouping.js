@@ -193,6 +193,38 @@ export function arrange(rows, stateByMachine) {
   return { order, groupOf };
 }
 
+// The names one group's rows show under its header, which already says the project's name.
+// rows: [{ id, name, folder, repo, branch, main }] (main: a space at the group's main checkout)
+// -> { id: { name, own } }
+//   name: without a leading "<title>/" or "<main row's name>/" in any case, the longest one; in
+//     full where that leaves nothing, where the name is the branch, or where two rows of the
+//     group would read the same.
+//   own: a main row still in its own checkout's repo, whose name would repeat the row's.
+export function labels(title, rows) {
+  const low = (s) => s.toLowerCase();
+  const prefixes = [title, ...rows.filter((r) => r.main).map((r) => r.name)].filter(Boolean)
+    .map((p) => `${low(p)}/`).sort((a, b) => b.length - a.length);
+  const out = {};
+  for (const r of rows) {
+    const prefix = r.main || r.name === r.branch ? null : prefixes.find((p) => low(r.name).startsWith(p));
+    out[r.id] = {
+      name: (prefix && r.name.slice(prefix.length).trim()) || r.name,
+      own: Boolean(r.main && isPath(r.folder) && isPath(r.repo) && key(r.repo) === key(`${r.folder}/.git`)),
+    };
+  }
+  // A name put back in full may equal another short one, so look again until none is put back.
+  for (let again = true; again;) {
+    again = false;
+    const count = new Map();
+    for (const { name } of Object.values(out)) count.set(low(name), (count.get(low(name)) ?? 0) + 1);
+    for (const r of rows) if (out[r.id].name !== r.name && count.get(low(out[r.id].name)) > 1) {
+      out[r.id].name = r.name;
+      again = true;
+    }
+  }
+  return out;
+}
+
 // What decides a machine's file is worth reading again: its spaces, their folders and their order
 // (an order another screen wrote may come from a newer file).
 // spaces: herdr spaces() -> { machineKey: string }
